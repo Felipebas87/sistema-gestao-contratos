@@ -105,6 +105,7 @@
           <button type="button" class="nav-tab" data-tab="bottlenecks">Prazos & Gargalos</button>
           <button type="button" class="nav-tab" data-tab="failures">Mal Sucedidas <span class="tab-badge" id="badgeFail">0</span></button>
           <button type="button" class="nav-tab" data-tab="critical">Processos Críticos <span class="tab-badge" id="badgeCritical">0</span></button>
+          <button type="button" class="nav-tab" data-tab="process">Mapeamento Processo (BPMN)</button>
           <button type="button" class="nav-tab" data-tab="docs">Documentação & Simulador</button>
           <button type="button" class="nav-tab" data-tab="ai">✦ Diagnóstico IA</button>
         </nav>
@@ -478,6 +479,55 @@
                 </thead>
                 <tbody id="criticalTbody"></tbody>
               </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 4C: PROCESSO CONTRATAÇÃO (BPMN BIZAGI) ===================== -->
+        <section id="tab-process" class="tab-panel">
+          <div class="kpi-grid" id="processKpis"></div>
+
+          <div class="card">
+            <div class="bpmn-toolbar">
+              <div>
+                <div class="card-title">Mapeamento do Processo de Contratação (Notação BPMN 2.0 / Estilo Bizagi)</div>
+                <div class="card-subtitle">Visão ponta a ponta por Raias (Papéis/Áreas) atravessando Planejamento (Fase Interna) → Seleção do Fornecedor (Fase Externa) → Gestão e Fiscalização (Execução)</div>
+              </div>
+              <div class="bpmn-toolbar-group">
+                <select id="procPlanSelect" class="btn"></select>
+                <select id="procModSelect" class="btn"></select>
+                <label class="btn" style="gap:6px; font-weight:600;">
+                  <input type="checkbox" id="procHighlightToggle" checked />
+                  Destacar gargalos
+                </label>
+                <button type="button" class="btn" id="btnBpmnZoomOut" title="Diminuir zoom">−</button>
+                <span id="bpmnZoomLabel" style="font-size:12px; font-weight:700; min-width:44px; text-align:center;">100%</span>
+                <button type="button" class="btn" id="btnBpmnZoomIn" title="Aumentar zoom">+</button>
+                <button type="button" class="btn" id="btnBpmnZoomReset" title="Ajustar zoom">Reset</button>
+                <button type="button" class="btn btn-primary" id="btnExportBpmnSvg">⬇ Exportar SVG</button>
+              </div>
+            </div>
+
+            <div class="bpmn-legend">
+              <strong>Legenda BPMN:</strong>
+              <span class="bpmn-legend-item"><i class="bpmn-swatch-start"></i>Início</span>
+              <span class="bpmn-legend-item"><i class="bpmn-swatch-task"></i>Atividade (Controlada)</span>
+              <span class="bpmn-legend-item"><i class="bpmn-swatch-task bpmn-swatch-warn"></i>Atenção (Atraso moderado)</span>
+              <span class="bpmn-legend-item"><i class="bpmn-swatch-task bpmn-swatch-crit"></i>Crítica (Gargalo histórico)</span>
+              <span class="bpmn-legend-item"><i class="bpmn-swatch-gw"></i>Marco / Transição de Fase</span>
+              <span class="bpmn-legend-item"><i class="bpmn-swatch-end"></i>Fim / Execução</span>
+              <span style="margin-left:auto; color:#0f766e; font-weight:600;">💡 Arraste o diagrama para navegar e clique em qualquer atividade para ver detalhes e atrasos</span>
+            </div>
+
+            <div id="bpmnViewport" class="bpmn-viewport">
+              <div id="bpmnScrollInner" class="bpmn-scroll-inner">
+                <div id="bpmnStickyLanes" class="bpmn-sticky-lanes"></div>
+                <div id="bpmnCanvasHost" class="bpmn-canvas-host"></div>
+              </div>
+            </div>
+
+            <div id="bpmnStepInspector" class="bpmn-inspector">
+              <strong>Selecione uma atividade no diagrama acima</strong> para inspecionar o papel responsável, a fase da contratação, o prazo normativo e o histórico real de atrasos desta etapa.
             </div>
           </div>
         </section>

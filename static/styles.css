@@ -1179,6 +1179,155 @@ tr.row-na td { background-color: #f8fafc; }
   color: #065f46;
 }
 
+/* ============================================================================
+   BIZAGI / BPMN PROCESS MAP VIEWPORT
+   ============================================================================ */
+.bpmn-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.bpmn-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bpmn-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 11.8px;
+  color: var(--text-secondary);
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.bpmn-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bpmn-swatch-task {
+  width: 16px;
+  height: 11px;
+  border-radius: 3px;
+  border: 2px solid #0f766e;
+  background: #ffffff;
+  display: inline-block;
+}
+
+.bpmn-swatch-warn {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+
+.bpmn-swatch-crit {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+
+.bpmn-swatch-start {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #15803d;
+  background: #dcfce7;
+  display: inline-block;
+}
+
+.bpmn-swatch-end {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 3px solid #b91c1c;
+  background: #fee2e2;
+  display: inline-block;
+}
+
+.bpmn-swatch-gw {
+  width: 11px;
+  height: 11px;
+  background: #fef3c7;
+  border: 2px solid #b45309;
+  transform: rotate(45deg);
+  display: inline-block;
+}
+
+.bpmn-viewport {
+  width: 100%;
+  height: 620px;
+  overflow: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background-color: #fbfdff;
+  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+  background-size: 18px 18px;
+  cursor: grab;
+  position: relative;
+}
+
+.bpmn-viewport.dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.bpmn-scroll-inner {
+  display: inline-flex;
+  align-items: flex-start;
+  width: max-content;
+  padding: 12px 14px 12px 10px;
+}
+
+.bpmn-sticky-lanes {
+  position: sticky;
+  left: 0;
+  z-index: 6;
+  flex-shrink: 0;
+  background: #ffffff;
+  box-shadow: 4px 0 10px -2px rgba(15, 23, 42, 0.14);
+  line-height: 0;
+}
+
+.bpmn-canvas-host {
+  display: inline-block;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.bpmn-node {
+  cursor: pointer;
+  transition: filter 0.14s ease;
+}
+
+.bpmn-node:hover {
+  filter: drop-shadow(0 4px 8px rgba(15, 23, 42, 0.18));
+}
+
+.bpmn-node.selected rect.task-box {
+  stroke-width: 3px;
+  stroke: #1d4ed8 !important;
+}
+
+.bpmn-inspector {
+  margin-top: 14px;
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--brand-primary);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
 @media (max-width: 1120px) {
   .grid-3, .grid-2, .grid-12-7-5 { grid-template-columns: 1fr; }
 }

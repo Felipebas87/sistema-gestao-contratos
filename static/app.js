@@ -24,6 +24,10 @@ const state = {
   tablePageSize: 50,
   docPlan: null,
   docModality: null,
+  procPlan: null,
+  procModality: null,
+  bpmnZoom: 1.0,
+  bpmnHighlight: true,
   cache: {
     meta: null,
     overview: null,
@@ -31,6 +35,7 @@ const state = {
     failures: null,
     critical: null,
     docs: null,
+    process: null,
     ai: null,
   },
   charts: {},
@@ -173,15 +178,21 @@ async function loadMeta(preserveFilters = false) {
     )
     .join("");
 
-  // Populate doc plan selector
+  // Populate doc & process plan selectors
   const planNames = meta.meta.plans.map((p) => p.name);
   if (!state.docPlan || !planNames.includes(state.docPlan)) {
     state.docPlan = planNames.includes("PCA 2026") ? "PCA 2026" : planNames[0];
   }
-  $("#docPlanSelect").innerHTML = planNames
+  if (!state.procPlan || !planNames.includes(state.procPlan)) {
+    state.procPlan = state.docPlan;
+  }
+  const planOptionsHtml = planNames
     .map((p) => `<option value="${escapeHtml(p)}">Catálogo: ${escapeHtml(p)}</option>`)
     .join("");
+  $("#docPlanSelect").innerHTML = planOptionsHtml;
   $("#docPlanSelect").value = state.docPlan;
+  $("#procPlanSelect").innerHTML = planOptionsHtml;
+  $("#procPlanSelect").value = state.procPlan;
 }
 
 function renderActiveFilterChips() {
@@ -267,6 +278,8 @@ async function refreshAllViews() {
       await loadContractsTable();
     } else if (state.activeTab === "bottlenecks") {
       await loadBottlenecks();
+    } else if (state.activeTab === "process") {
+      await loadProcessMap();
     } else if (state.activeTab === "docs") {
       await loadDocumentation();
     } else if (state.activeTab === "ai") {
@@ -1062,6 +1075,467 @@ function renderCriticalProcesses(cr) {
 }
 
 /* ============================================================================
+   TAB 4C: PROCESSO CONTRATAÇÃO (MAPEAMENTO BPMN 2.0 / ESTILO BIZAGI)
+   ============================================================================ */
+async function loadProcessMap() {
+  const params = new URLSearchParams();
+  if (state.procPlan) params.set("plan", state.procPlan);
+  if (state.procModality) params.set("modalidade", state.procModality);
+  if (state.filters.demandante !== "Todos") params.set("demandante", state.filters.demandante);
+  if (state.filters.categoria !== "Todos") params.set("categoria", state.filters.categoria);
+
+  const doc = await apiGet(`/api/documentation?${params.toString()}`);
+  state.cache.process = doc;
+  state.procPlan = doc.plan_catalog;
+  state.procModality = doc.selected_modality;
+
+  $("#procModSelect").innerHTML = doc.available_modalities
+    .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+    .join("");
+  $("#procModSelect").value = doc.selected_modality;
+
+  renderBizagiBpmn(doc);
+}
+
+function _wrapSvgLines(text, maxChars = 22, maxLines = 2) {
+  const words = String(text || "").split(/\s+/);
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) {
+      cur = w;
+    } else if ((cur + " " + w).length <= maxChars) {
+      cur += " " + w;
+    } else {
+      lines.push(cur);
+      cur = w;
+      if (lines.length === maxLines - 1) break;
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  // Truncate last line if overflow
+  if (lines.length === maxLines) {
+    const joined = lines.join(" ");
+    if (joined.length < text.length) {
+      let last = lines[maxLines - 1];
+      if (last.length > maxChars - 1) last = last.slice(0, maxChars - 2);
+      lines[maxLines - 1] = last.replace(/[.,;:\s-]+$/, "") + "…";
+    }
+  }
+  return lines;
+}
+
+function renderBizagiBpmn(doc) {
+  const steps = doc.steps || [];
+  const lanesHost = $("#bpmnStickyLanes");
+  const host = $("#bpmnCanvasHost");
+  if (!steps.length) {
+    lanesHost.innerHTML = "";
+    host.innerHTML = "<p style='padding:24px; color:#64748b;'>Nenhuma etapa configurada para esta modalidade.</p>";
+    return;
+  }
+
+  // 1. Ordenar raias (papéis/áreas responsáveis) de forma lógica no fluxo
+  const preferredOrder = [
+    "DEMANDANTE / REQUISITANTE",
+    "NAPC",
+    "SEARE",
+    "GAB-SAD ou GAB-DG",
+    "GAB-DG",
+    "GAB-SAD",
+    "SECGA ou SECOMP",
+    "SECGA",
+    "SECOMP",
+    "SOF",
+    "GAB-SOF",
+    "SECONT ou SEEDI",
+    "SEEDI",
+    "CODAQ",
+    "ASJUR",
+    "CPL",
+    "SECONT",
+    "SECONT ou GAB-SOF",
+    "NUGOV",
+  ];
+  const uniqueLanes = [...new Set(steps.map((s) => s.responsible || "Não definido"))];
+  uniqueLanes.sort((a, b) => {
+    const ia = preferredOrder.indexOf(a);
+    const ib = preferredOrder.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+
+  // Contar handoffs (passagens de bastão entre raias) e métricas por fase
+  let handoffs = 0;
+  for (let i = 1; i < steps.length; i++) {
+    if (steps[i].responsible !== steps[i - 1].responsible) handoffs++;
+  }
+  const phaseStats = {
+    "1. Planejamento da Contratação (Fase Interna)": { count: 0, days: 0, short: "1. PLANEJAMENTO (FASE INTERNA)", color: "#0f4c5c", bg: "rgba(14,116,144,0.045)" },
+    "2. Seleção do Fornecedor (Fase Externa)": { count: 0, days: 0, short: "2. SELEÇÃO DO FORNECEDOR (FASE EXTERNA)", color: "#b45309", bg: "rgba(217,119,6,0.05)" },
+    "3. Gestão e Fiscalização do Contrato (Execução Contratual)": { count: 0, days: 0, short: "3. GESTÃO E FISCALIZAÇÃO (EXECUÇÃO)", color: "#047857", bg: "rgba(5,150,105,0.05)" },
+  };
+  for (const st of steps) {
+    const p = phaseStats[st.lifecycle_phase] || phaseStats["1. Planejamento da Contratação (Fase Interna)"];
+    p.count++;
+    p.days += st.standard_days || 0;
+  }
+
+  // KPIs do topo da aba Processo Contratação
+  $("#processKpis").innerHTML = `
+    <div class="kpi-card hero">
+      <div class="kpi-label">Fluxo Mapeado (${escapeHtml(doc.plan_catalog)})</div>
+      <div class="kpi-value">${fmtInt(steps.length)} etapas</div>
+      <div class="kpi-sub">${escapeHtml(doc.selected_modality)} · ${fmtInt(doc.total_standard_bdays)} d.u. padrão</div>
+    </div>
+    <div class="kpi-card accent-teal">
+      <div class="kpi-label">Raias (Áreas / Papéis)</div>
+      <div class="kpi-value">${fmtInt(uniqueLanes.length)} raias</div>
+      <div class="kpi-sub"><strong>${fmtInt(handoffs)}</strong> passagens de bastão (handoffs)</div>
+    </div>
+    <div class="kpi-card accent-blue">
+      <div class="kpi-label">1. Planejamento (Interna)</div>
+      <div class="kpi-value">${phaseStats["1. Planejamento da Contratação (Fase Interna)"].count} etapas</div>
+      <div class="kpi-sub">${phaseStats["1. Planejamento da Contratação (Fase Interna)"].days} dias úteis previstos</div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">2. Seleção / 3. Gestão</div>
+      <div class="kpi-value">${phaseStats["2. Seleção do Fornecedor (Fase Externa)"].count} / ${phaseStats["3. Gestão e Fiscalização do Contrato (Execução Contratual)"].count}</div>
+      <div class="kpi-sub">Externa: ${phaseStats["2. Seleção do Fornecedor (Fase Externa)"].days} d.u. · Gestão: ${phaseStats["3. Gestão e Fiscalização do Contrato (Execução Contratual)"].days} d.u.</div>
+    </div>
+  `;
+
+  // 2. Construir sequência de itens do diagrama (Início + Etapas + Gateways de transição de fase + Fim)
+  const items = [];
+  items.push({ kind: "start", lane: steps[0].responsible, phase: steps[0].lifecycle_phase, label: "Início" });
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (i > 0 && st.lifecycle_phase !== steps[i - 1].lifecycle_phase) {
+      const gwTitle = st.lifecycle_phase.startsWith("2.")
+        ? "Aprovação Interna / Edital"
+        : "Homologação / Formalização";
+      items.push({ kind: "gateway", lane: st.responsible, phase: st.lifecycle_phase, label: gwTitle });
+    }
+    items.push({ kind: "task", lane: st.responsible, phase: st.lifecycle_phase, step: st, index: i });
+  }
+  const lastSt = steps[steps.length - 1];
+  items.push({ kind: "end", lane: lastSt.responsible, phase: lastSt.lifecycle_phase, label: "Execução Contratual" });
+
+  // 3. Geometria do diagrama BPMN (estilo Bizagi)
+  const poolTitleW = 36;
+  const laneLabelW = 152;
+  const leftOffset = poolTitleW + laneLabelW;
+  const headerH = 54;
+  const laneH = 112;
+  const taskW = 166;
+  const taskH = 74;
+  const colGap = 38;
+  const eventW = 48;
+  const gwW = 54;
+
+  // Calcular posição X de cada item
+  let curX = leftOffset + 26;
+  const positioned = items.map((it) => {
+    const w = it.kind === "task" ? taskW : it.kind === "gateway" ? gwW : eventW;
+    const laneIdx = uniqueLanes.indexOf(it.lane);
+    const cy = headerH + laneIdx * laneH + laneH / 2;
+    const node = {
+      ...it,
+      laneIdx,
+      x: curX,
+      w,
+      cx: curX + w / 2,
+      cy,
+      leftX: curX,
+      rightX: curX + w,
+    };
+    curX += w + colGap;
+    return node;
+  });
+
+  const totalW = curX + 24;
+  const totalH = headerH + uniqueLanes.length * laneH + 10;
+
+  // Agrupar segmentos contínuos de fases no eixo X para desenhar as 3 colunas de fundo e cabeçalhos
+  const phaseSpans = [];
+  for (const n of positioned) {
+    const lastSpan = phaseSpans[phaseSpans.length - 1];
+    if (!lastSpan || lastSpan.phase !== n.phase) {
+      phaseSpans.push({
+        phase: n.phase,
+        startX: lastSpan ? lastSpan.endX : leftOffset,
+        endX: n.rightX + colGap / 2,
+      });
+    } else {
+      lastSpan.endX = n.rightX + colGap / 2;
+    }
+  }
+  if (phaseSpans.length) {
+    phaseSpans[phaseSpans.length - 1].endX = totalW;
+  }
+
+  // 4. Montar SVG fixo das raias (CSS position: sticky, zero tremor)
+  const lanesParts = [];
+  lanesParts.push(`
+    <svg id="bizagiLanesSvg" xmlns="http://www.w3.org/2000/svg" width="${leftOffset}" height="${totalH}" viewBox="0 0 ${leftOffset} ${totalH}" data-base-w="${leftOffset}" data-base-h="${totalH}" style="font-family: Inter, Segoe UI, sans-serif; display:block;">
+      <rect x="1" y="1" width="${poolTitleW}" height="${totalH - 2}" rx="6" fill="#15363f" />
+      <text x="${poolTitleW / 2 + 4}" y="${totalH / 2}" fill="#ffffff" font-size="12" font-weight="800"
+            text-anchor="middle" letter-spacing="1.2" transform="rotate(-90 ${poolTitleW / 2 + 4} ${totalH / 2})">
+        PROCESSO DE CONTRATAÇÃO — ${escapeHtml(doc.selected_modality.toUpperCase())}
+      </text>
+      <rect x="${poolTitleW}" y="1" width="${laneLabelW}" height="${headerH}" fill="#1e444e" stroke="#15363f" stroke-width="1" />
+      <text x="${poolTitleW + laneLabelW / 2}" y="${headerH / 2 + 4}" fill="#e2f5f3" font-size="11" font-weight="700" text-anchor="middle">RAIAS / PAPÉIS</text>
+  `);
+  uniqueLanes.forEach((lane, idx) => {
+    const y = headerH + idx * laneH;
+    const laneCount = steps.filter((s) => s.responsible === lane).length;
+    const labelBg = idx % 2 === 0 ? "#f1f5f9" : "#e8eef3";
+    lanesParts.push(`<rect x="${poolTitleW}" y="${y}" width="${laneLabelW}" height="${laneH}" fill="${labelBg}" stroke="#cbd5e1" stroke-width="1" />`);
+    const laneLines = _wrapSvgLines(lane, 18, 2);
+    const startTextY = y + laneH / 2 - (laneLines.length === 2 ? 12 : 4);
+    laneLines.forEach((ln, li) => {
+      lanesParts.push(`
+        <text x="${poolTitleW + laneLabelW / 2}" y="${startTextY + li * 14}" fill="#0f172a" font-size="11" font-weight="700" text-anchor="middle">
+          ${escapeHtml(ln)}
+        </text>
+      `);
+    });
+    lanesParts.push(`
+      <text x="${poolTitleW + laneLabelW / 2}" y="${startTextY + laneLines.length * 14 + 4}" fill="#64748b" font-size="10" font-weight="600" text-anchor="middle">
+        ${laneCount} ${laneCount === 1 ? "etapa" : "etapas"}
+      </text>
+    `);
+  });
+  lanesParts.push(`<line x1="${leftOffset - 1}" y1="1" x2="${leftOffset - 1}" y2="${totalH - 1}" stroke="#15363f" stroke-width="2" />`);
+  lanesParts.push(`<rect x="1" y="1" width="${leftOffset - 1}" height="${totalH - 2}" fill="none" stroke="#15363f" stroke-width="2" />`);
+  lanesParts.push(`</svg>`);
+  lanesHost.innerHTML = lanesParts.join("");
+
+  // 5. Montar SVG vetorial completo do fluxo (à direita da coluna fixa)
+  const flowW = totalW - leftOffset;
+  const svgParts = [];
+  svgParts.push(`
+    <svg id="bizagiBpmnSvg" xmlns="http://www.w3.org/2000/svg" width="${flowW}" height="${totalH}" viewBox="${leftOffset} 0 ${flowW} ${totalH}" data-base-w="${flowW}" data-base-h="${totalH}" data-full-w="${totalW}" data-left-offset="${leftOffset}" style="font-family: Inter, Segoe UI, sans-serif; display:block;">
+      <defs>
+        <marker id="bpmnArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+        </marker>
+        <marker id="bpmnArrowHandoff" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e" />
+        </marker>
+        <filter id="nodeShadow" x="-8%" y="-8%" width="116%" height="122%">
+          <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.08" />
+        </filter>
+      </defs>
+  `);
+
+  // Moldura externa da área de fluxo
+  svgParts.push(`<rect x="${leftOffset}" y="1" width="${flowW - 2}" height="${totalH - 2}" fill="#ffffff" stroke="#15363f" stroke-width="2" />`);
+
+  // Fundos e cabeçalhos das 3 Fases atravessando o diagrama
+  for (let i = 0; i < phaseSpans.length; i++) {
+    const sp = phaseSpans[i];
+    const meta = phaseStats[sp.phase] || phaseStats["1. Planejamento da Contratação (Fase Interna)"];
+    const w = Math.max(40, sp.endX - sp.startX);
+    svgParts.push(`<rect x="${sp.startX}" y="${headerH}" width="${w}" height="${totalH - headerH - 2}" fill="${meta.bg}" />`);
+    svgParts.push(`<rect x="${sp.startX}" y="1" width="${w}" height="${headerH}" fill="${meta.color}" stroke="#ffffff" stroke-width="1" />`);
+    svgParts.push(`
+      <text x="${sp.startX + w / 2}" y="23" fill="#ffffff" font-size="11.5" font-weight="800" text-anchor="middle">
+        ${escapeHtml(meta.short)}
+      </text>
+      <text x="${sp.startX + w / 2}" y="41" fill="#e2f5f3" font-size="10.5" font-weight="600" text-anchor="middle">
+        ${meta.count} etapas · ${meta.days} dias úteis padrão
+      </text>
+    `);
+    if (i > 0) {
+      svgParts.push(`<line x1="${sp.startX}" y1="${headerH}" x2="${sp.startX}" y2="${totalH - 2}" stroke="${meta.color}" stroke-width="1.6" stroke-dasharray="6 4" opacity="0.6" />`);
+    }
+  }
+
+  // Linhas horizontais divisórias das raias
+  uniqueLanes.forEach((lane, idx) => {
+    const y = headerH + idx * laneH;
+    svgParts.push(`<line x1="${leftOffset}" y1="${y + laneH}" x2="${totalW - 2}" y2="${y + laneH}" stroke="#cbd5e1" stroke-width="1" />`);
+  });
+
+  // Conectores ortogonais (Sequence Flows) entre nós consecutivos
+  for (let i = 0; i < positioned.length - 1; i++) {
+    const a = positioned[i];
+    const b = positioned[i + 1];
+    const isHandoff = a.laneIdx !== b.laneIdx;
+    const strokeCol = isHandoff ? "#0f766e" : "#475569";
+    const marker = isHandoff ? "url(#bpmnArrowHandoff)" : "url(#bpmnArrow)";
+    const x1 = a.rightX;
+    const y1 = a.cy;
+    const x2 = b.leftX - 2;
+    const y2 = b.cy;
+
+    if (!isHandoff) {
+      svgParts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${strokeCol}" stroke-width="1.8" marker-end="${marker}" />`);
+    } else {
+      const midX = x1 + (x2 - x1) / 2;
+      svgParts.push(`
+        <path d="M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}"
+              fill="none" stroke="${strokeCol}" stroke-width="1.9" stroke-linejoin="round" marker-end="${marker}" />
+      `);
+    }
+  }
+
+  // Nós BPMN (Start, Tasks, Gateways, End)
+  for (const n of positioned) {
+    if (n.kind === "start") {
+      svgParts.push(`
+        <g>
+          <circle cx="${n.cx}" cy="${n.cy}" r="18" fill="#dcfce7" stroke="#15803d" stroke-width="2.5" filter="url(#nodeShadow)" />
+          <polygon points="${n.cx - 4},${n.cy - 6} ${n.cx + 7},${n.cy} ${n.cx - 4},${n.cy + 6}" fill="#15803d" />
+          <text x="${n.cx}" y="${n.cy + 31}" fill="#166534" font-size="10" font-weight="700" text-anchor="middle">Início</text>
+        </g>
+      `);
+    } else if (n.kind === "end") {
+      svgParts.push(`
+        <g>
+          <circle cx="${n.cx}" cy="${n.cy}" r="18" fill="#fee2e2" stroke="#b91c1c" stroke-width="4" filter="url(#nodeShadow)" />
+          <circle cx="${n.cx}" cy="${n.cy}" r="12" fill="none" stroke="#b91c1c" stroke-width="1.5" />
+          <text x="${n.cx}" y="${n.cy + 31}" fill="#991b1b" font-size="10" font-weight="700" text-anchor="middle">Fim / Execução</text>
+        </g>
+      `);
+    } else if (n.kind === "gateway") {
+      const r = 19;
+      svgParts.push(`
+        <g>
+          <polygon points="${n.cx},${n.cy - r} ${n.cx + r},${n.cy} ${n.cx},${n.cy + r} ${n.cx - r},${n.cy}"
+                   fill="#fef3c7" stroke="#b45309" stroke-width="2.2" filter="url(#nodeShadow)" />
+          <text x="${n.cx}" y="${n.cy + 4}" fill="#92400e" font-size="13" font-weight="800" text-anchor="middle">✓</text>
+          <text x="${n.cx}" y="${n.cy + 33}" fill="#92400e" font-size="9.5" font-weight="700" text-anchor="middle">${escapeHtml(n.label)}</text>
+        </g>
+      `);
+    } else if (n.kind === "task") {
+      const st = n.step;
+      const hl = state.bpmnHighlight;
+      let fill = "#ffffff";
+      let stroke = "#0f766e";
+      let badgeFill = "#ccfbf1";
+      let badgeText = "#115e59";
+      if (hl && st.risk_level === "Crítico") {
+        fill = "#fef2f2";
+        stroke = "#dc2626";
+        badgeFill = "#fee2e2";
+        badgeText = "#991b1b";
+      } else if (hl && st.risk_level === "Atenção") {
+        fill = "#fffbeb";
+        stroke = "#d97706";
+        badgeFill = "#fef3c7";
+        badgeText = "#92400e";
+      }
+
+      const x = n.x;
+      const y = n.cy - taskH / 2;
+      const titleLines = _wrapSvgLines(st.artifact, 23, 2);
+      const footerTxt = `${st.hist_delay_rate_pct}% atraso · ${st.hist_avg_delay_bdays}d méd.`;
+
+      svgParts.push(`
+        <g class="bpmn-node" data-step-idx="${n.index}" onclick="selectBpmnStep(${n.index})">
+          <rect class="task-box" x="${x}" y="${y}" width="${taskW}" height="${taskH}" rx="9"
+                fill="${fill}" stroke="${stroke}" stroke-width="2" filter="url(#nodeShadow)" />
+          <rect x="${x + 7}" y="${y + 6}" width="38" height="16" rx="4" fill="${badgeFill}" />
+          <text x="${x + 26}" y="${y + 17.5}" fill="${badgeText}" font-size="9.5" font-weight="800" text-anchor="middle">${escapeHtml(st.code)}</text>
+          <text x="${x + taskW - 8}" y="${y + 17.5}" fill="#475569" font-size="9.5" font-weight="700" text-anchor="end">${st.standard_days} d.u.</text>
+          ${titleLines
+            .map(
+              (ln, li) => `
+              <text x="${x + 9}" y="${y + 37 + li * 13}" fill="#0f172a" font-size="10.8" font-weight="700">
+                ${escapeHtml(ln)}
+              </text>
+            `
+            )
+            .join("")}
+          <text x="${x + 9}" y="${y + taskH - 7}" fill="${badgeText}" font-size="9.3" font-weight="600">
+            ${escapeHtml(footerTxt)}
+          </text>
+        </g>
+      `);
+    }
+  }
+
+  svgParts.push(`</svg>`);
+  host.innerHTML = svgParts.join("");
+  applyBpmnZoom();
+}
+
+function applyBpmnZoom() {
+  const lanesSvg = document.getElementById("bizagiLanesSvg");
+  const flowSvg = document.getElementById("bizagiBpmnSvg");
+  if (lanesSvg) {
+    const bw = Number(lanesSvg.dataset.baseW);
+    const bh = Number(lanesSvg.dataset.baseH);
+    lanesSvg.setAttribute("width", Math.round(bw * state.bpmnZoom));
+    lanesSvg.setAttribute("height", Math.round(bh * state.bpmnZoom));
+  }
+  if (flowSvg) {
+    const bw = Number(flowSvg.dataset.baseW);
+    const bh = Number(flowSvg.dataset.baseH);
+    flowSvg.setAttribute("width", Math.round(bw * state.bpmnZoom));
+    flowSvg.setAttribute("height", Math.round(bh * state.bpmnZoom));
+  }
+  $("#bpmnZoomLabel").textContent = `${Math.round(state.bpmnZoom * 100)}%`;
+}
+
+window.selectBpmnStep = function (idx) {
+  const doc = state.cache.process;
+  if (!doc || !doc.steps || !doc.steps[idx]) return;
+  const st = doc.steps[idx];
+
+  $$("#bizagiBpmnSvg .bpmn-node").forEach((el) => {
+    el.classList.toggle("selected", Number(el.dataset.stepIdx) === idx);
+  });
+
+  const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
+  $("#bpmnStepInspector").innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:8px;">
+      <div>
+        <span class="badge badge-teal">${escapeHtml(st.code)}</span>
+        <span class="badge badge-blue">${escapeHtml(st.lifecycle_phase)}</span>
+        <span class="badge ${rCls}">Risco Histórico: ${escapeHtml(st.risk_level)}</span>
+        <h3 style="font-size:15px; color:var(--sidebar-bg); margin-top:6px;">${escapeHtml(st.artifact)}</h3>
+      </div>
+      <div style="text-align:right; font-size:12px; color:var(--text-secondary);">
+        <div>Raia / Responsável: <strong>${escapeHtml(st.responsible)}</strong></div>
+        <div>Ordem na modalidade: <strong>#${st.sequence}</strong> · Acumulado: <strong>${st.cumulative_days} d.u.</strong></div>
+      </div>
+    </div>
+    <div class="detail-meta-grid" style="margin-bottom:0;">
+      <div class="detail-meta-box"><small>Prazo Normativo</small><strong>${st.standard_days} dias úteis</strong></div>
+      <div class="detail-meta-box"><small>Prazo Realista Estimado</small><strong>${st.realistic_days} dias úteis</strong></div>
+      <div class="detail-meta-box"><small>Entregas Em Dia / Atraso</small><strong>${fmtInt(st.hist_on_time)} / <span style="color:#dc2626">${fmtInt(st.hist_delayed)}</span></strong></div>
+      <div class="detail-meta-box"><small>Taxa de Atraso Histórica</small><strong style="color:${st.hist_delay_rate_pct >= 50 ? "#dc2626" : "#0f172a"}">${st.hist_delay_rate_pct}%</strong></div>
+      <div class="detail-meta-box"><small>Atraso Médio / Mediano</small><strong>${st.hist_avg_delay_bdays} d.u. / ${st.hist_median_delay_bdays} d.u.</strong></div>
+    </div>
+  `;
+};
+
+function exportBpmnSvg() {
+  const lanesSvg = document.getElementById("bizagiLanesSvg");
+  const flowSvg = document.getElementById("bizagiBpmnSvg");
+  if (!flowSvg) return;
+  const fullW = Number(flowSvg.dataset.fullW || flowSvg.dataset.baseW);
+  const fullH = Number(flowSvg.dataset.baseH);
+  const lanesInner = lanesSvg ? lanesSvg.innerHTML : "";
+  const combined = `<svg xmlns="http://www.w3.org/2000/svg" width="${fullW}" height="${fullH}" viewBox="0 0 ${fullW} ${fullH}" style="font-family: Inter, Segoe UI, sans-serif;">${flowSvg.innerHTML}${lanesInner}</svg>`;
+  const blob = new Blob([combined], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const modSlug = (state.procModality || "processo").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  a.href = url;
+  a.download = `mapa_processo_bpmn_${modSlug}.svg`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/* ============================================================================
    TAB 5: DOCUMENTAÇÃO NECESSÁRIA & SIMULADOR DE PRAZOS
    ============================================================================ */
 async function loadDocumentation() {
@@ -1497,6 +1971,7 @@ function wireEvents() {
       try {
         if (state.activeTab === "details") await loadContractsTable();
         if (state.activeTab === "bottlenecks") await loadBottlenecks();
+        if (state.activeTab === "process") await loadProcessMap();
         if (state.activeTab === "docs") await loadDocumentation();
         if (state.activeTab === "ai") await loadAIDiagnosis(false);
       } finally {
@@ -1625,6 +2100,59 @@ function wireEvents() {
     await loadDocumentation();
   });
   $("#btnRunSim").addEventListener("click", runSimulator);
+
+  // Bizagi BPMN Process Map controls
+  $("#procPlanSelect").addEventListener("change", async (e) => {
+    state.procPlan = e.target.value;
+    state.procModality = null;
+    await loadProcessMap();
+  });
+  $("#procModSelect").addEventListener("change", async (e) => {
+    state.procModality = e.target.value;
+    await loadProcessMap();
+  });
+  $("#procHighlightToggle").addEventListener("change", (e) => {
+    state.bpmnHighlight = e.target.checked;
+    if (state.cache.process) renderBizagiBpmn(state.cache.process);
+  });
+  $("#btnBpmnZoomIn").addEventListener("click", () => {
+    state.bpmnZoom = Math.min(1.6, +(state.bpmnZoom + 0.15).toFixed(2));
+    applyBpmnZoom();
+  });
+  $("#btnBpmnZoomOut").addEventListener("click", () => {
+    state.bpmnZoom = Math.max(0.45, +(state.bpmnZoom - 0.15).toFixed(2));
+    applyBpmnZoom();
+  });
+  $("#btnBpmnZoomReset").addEventListener("click", () => {
+    state.bpmnZoom = 1.0;
+    applyBpmnZoom();
+  });
+  $("#btnExportBpmnSvg").addEventListener("click", exportBpmnSvg);
+
+  // Drag-to-pan on BPMN viewport (sticky lanes handled natively by CSS)
+  const vp = $("#bpmnViewport");
+  let isDown = false, startX = 0, startY = 0, scrollL = 0, scrollT = 0;
+  vp.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".bpmn-node")) return;
+    isDown = true;
+    vp.classList.add("dragging");
+    startX = e.pageX - vp.offsetLeft;
+    startY = e.pageY - vp.offsetTop;
+    scrollL = vp.scrollLeft;
+    scrollT = vp.scrollTop;
+  });
+  window.addEventListener("mouseup", () => {
+    isDown = false;
+    vp.classList.remove("dragging");
+  });
+  vp.addEventListener("mousemove", (e) => {
+    if (!isDown) return;
+    e.preventDefault();
+    const x = e.pageX - vp.offsetLeft;
+    const y = e.pageY - vp.offsetTop;
+    vp.scrollLeft = scrollL - (x - startX);
+    vp.scrollTop = scrollT - (y - startY);
+  });
 
   // AI & Chat
   const savedKey = sessionStorage.getItem("gemini_api_key");

@@ -685,8 +685,26 @@ def compute_documentation_and_flow(
 
         risk_level = "Crítico" if (delay_rate >= 55 or med_delay >= 15) else ("Atenção" if (delay_rate >= 35 or med_delay >= 7) else "Controlado")
 
+        low_art = st["artifact"].lower()
+        if any(k in low_art for k in [
+            "contrato ou ata", "contrato ou arp", "termo aditivo assinado",
+            "inicialização do processo de prorrogação", "publicação de empenho",
+        ]) or re.match(r"^empenho\b", low_art) or "empenho emitido" in low_art or "empenho (dispensa" in low_art:
+            lc_phase = "3. Gestão e Fiscalização do Contrato (Execução Contratual)"
+        elif (
+            "edital" in low_art and "minuta" not in low_art
+        ) or any(k in low_art for k in [
+            "dispensa eletrônica", "relatório da fase", "relatório de licitação",
+            "regularidade do certame", "resultado do certame", "homologação",
+            "resultado publicado", "publicação do resultado",
+        ]):
+            lc_phase = "2. Seleção do Fornecedor (Fase Externa)"
+        else:
+            lc_phase = "1. Planejamento da Contratação (Fase Interna)"
+
         enriched_steps.append({
             **st,
+            "lifecycle_phase": lc_phase,
             "hist_on_time": m["on_time"],
             "hist_delayed": m["delayed"],
             "hist_delay_rate_pct": delay_rate,
