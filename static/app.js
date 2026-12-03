@@ -1,0 +1,1695 @@
+/* ============================================================================
+   Secretaria de Auditoria | Frontend Controller (Charts, Filters, Heatmaps, X-Ray, AI)
+   ============================================================================ */
+
+const state = {
+  activeTab: "overview",
+  filters: {
+    plan: "Todos",
+    demandante: "Todos",
+    modalidade: "Todos",
+    categoria: "Todos",
+    status: "Todos",
+    cumprimento: "Todos",
+    deadline_ym: "Todos",
+    risco: "Todos",
+    search: "",
+  },
+  overviewMetric: "count", // 'count' | 'value'
+  ltGroup: "modalidade",   // 'modalidade' | 'categoria' | 'demandante'
+  stageSort: "score",      // 'score' | 'sequence'
+  criticalFilter: "all",   // 'all' | 'risk_critical' | 'delayed' | 'failed'
+  tableSort: { by: "prazo_conclusao", dir: "asc" },
+  tablePage: 1,
+  tablePageSize: 50,
+  docPlan: null,
+  docModality: null,
+  cache: {
+    meta: null,
+    overview: null,
+    bottlenecks: null,
+    failures: null,
+    critical: null,
+    docs: null,
+    ai: null,
+  },
+  charts: {},
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+/* ---------- Formatting Helpers ---------- */
+function fmtBRL(v) {
+  const num = Number(v || 0);
+  return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 2 });
+}
+
+function fmtBRLShort(v) {
+  const num = Number(v || 0);
+  if (num >= 1e9) return `R$ ${(num / 1e9).toFixed(2).replace(".", ",")} bi`;
+  if (num >= 1e6) return `R$ ${(num / 1e6).toFixed(2).replace(".", ",")} mi`;
+  if (num >= 1e3) return `R$ ${(num / 1e3).toFixed(1).replace(".", ",")} mil`;
+  return fmtBRL(num);
+}
+
+function fmtInt(v) {
+  return Number(v || 0).toLocaleString("pt-BR");
+}
+
+function fmtDateBR(iso) {
+  if (!iso) return "-";
+  const p = String(iso).split("-");
+  if (p.length !== 3) return iso;
+  return `${p[2]}/${p[1]}/${p[0]}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function simpleMarkdownToHtml(md) {
+  if (!md) return "";
+  let html = escapeHtml(md);
+  html = html.replace(/^###\s+(.+)$/gm, "<h3>$1</h3>");
+  html = html.replace(/^##\s+(.+)$/gm, "<h3>$1</h3>");
+  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
+  html = html.replace(/^\d+\.\s+(.+)$/gm, "<li>$1</li>");
+  html = html.replace(/^-\s+(.+)$/gm, "<li>$1</li>");
+  html = html.replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`);
+  html = html.replace(/\n{2,}/g, "<br><br>").replace(/\n/g, "<br>");
+  return html;
+}
+
+function setLoading(show) {
+  $("#globalLoader").classList.toggle("show", show);
+}
+
+function buildQueryParams(extra = {}) {
+  const params = new URLSearchParams();
+  const merged = { ...state.filters, ...extra };
+  for (const [k, v] of Object.entries(merged)) {
+    if (v !== null && v !== undefined && v !== "" && v !== "Todos") {
+      params.set(k, v);
+    }
+  }
+  return params.toString();
+}
+
+async function apiGet(path) {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`Erro HTTP ${res.status}`);
+  return res.json();
+}
+
+async function apiPost(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Erro HTTP ${res.status}`);
+  return res.json();
+}
+
+/* ---------- Chart Helpers ---------- */
+function renderChart(id, config) {
+  const canvas = document.getElementById(id);
+  if (!canvas) return;
+  if (state.charts[id]) {
+    state.charts[id].destroy();
+  }
+  state.charts[id] = new Chart(canvas.getContext("2d"), config);
+}
+
+/* ---------- Filters & Meta ---------- */
+function populateSelect(id, options, currentValue, includeAll = true) {
+  const el = document.getElementById(id);
+  const opts = includeAll ? ["Todos", ...options.filter((x) => x !== "Todos")] : options;
+  el.innerHTML = opts
+    .map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o === "Todos" ? "Tudo" : o)}</option>`)
+    .join("");
+  el.value = opts.includes(currentValue) ? currentValue : opts[0];
+}
+
+async function loadMeta(preserveFilters = false) {
+  const q = state.filters.plan && state.filters.plan !== "Todos"
+    ? `?plan=${encodeURIComponent(state.filters.plan)}`
+    : "";
+  const meta = await apiGet(`/api/meta${q}`);
+  state.cache.meta = meta;
+
+  populateSelect("fPlan", meta.plans, state.filters.plan, false);
+  populateSelect("fDemandante", meta.demandantes, preserveFilters ? state.filters.demandante : "Todos");
+  populateSelect("fModalidade", meta.modalidades, preserveFilters ? state.filters.modalidade : "Todos");
+  populateSelect("fCategoria", meta.categorias, preserveFilters ? state.filters.categoria : "Todos");
+  populateSelect("fStatus", meta.statuses, preserveFilters ? state.filters.status : "Todos");
+  populateSelect("fCumprimento", meta.cumprimentos, preserveFilters ? state.filters.cumprimento : "Todos");
+  populateSelect("fDeadline", meta.deadlines, preserveFilters ? state.filters.deadline_ym : "Todos");
+  populateSelect("fRisco", meta.riscos, preserveFilters ? state.filters.risco : "Todos");
+
+  // Sync state with valid select values
+  state.filters.demandante = $("#fDemandante").value;
+  state.filters.modalidade = $("#fModalidade").value;
+  state.filters.categoria = $("#fCategoria").value;
+  state.filters.status = $("#fStatus").value;
+  state.filters.cumprimento = $("#fCumprimento").value;
+  state.filters.deadline_ym = $("#fDeadline").value;
+  state.filters.risco = $("#fRisco").value;
+
+  // Sidebar datasets summary
+  $("#sidebarDatasets").innerHTML = meta.meta.plans
+    .map(
+      (p) => `
+      <div class="dataset-pill">
+        <span><strong>${escapeHtml(p.name)}</strong><br><small style="color:#94c5c0">Atual. ${fmtDateBR(p.last_updated)}</small></span>
+        <span style="font-weight:700; color:#5eead4">${fmtInt(p.count)}</span>
+      </div>`
+    )
+    .join("");
+
+  // Populate doc plan selector
+  const planNames = meta.meta.plans.map((p) => p.name);
+  if (!state.docPlan || !planNames.includes(state.docPlan)) {
+    state.docPlan = planNames.includes("PCA 2026") ? "PCA 2026" : planNames[0];
+  }
+  $("#docPlanSelect").innerHTML = planNames
+    .map((p) => `<option value="${escapeHtml(p)}">Catálogo: ${escapeHtml(p)}</option>`)
+    .join("");
+  $("#docPlanSelect").value = state.docPlan;
+}
+
+function renderActiveFilterChips() {
+  const labels = {
+    plan: "Plano",
+    demandante: "Demandante",
+    modalidade: "Modalidade",
+    categoria: "Categoria",
+    status: "Status",
+    cumprimento: "Prazo",
+    deadline_ym: "Conclusão",
+    risco: "Risco",
+    search: "Busca",
+  };
+  const chips = [];
+  for (const [k, v] of Object.entries(state.filters)) {
+    if (v && v !== "Todos") {
+      chips.push(`
+        <span class="filter-chip">
+          ${labels[k]}: ${escapeHtml(v)}
+          <button onclick="clearSingleFilter('${k}')" title="Remover filtro">×</button>
+        </span>
+      `);
+    }
+  }
+  $("#activeFilterChips").innerHTML = chips.join("");
+}
+
+window.clearSingleFilter = async function (key) {
+  state.filters[key] = key === "search" ? "" : "Todos";
+  const mapEl = {
+    plan: "#fPlan",
+    demandante: "#fDemandante",
+    modalidade: "#fModalidade",
+    categoria: "#fCategoria",
+    status: "#fStatus",
+    cumprimento: "#fCumprimento",
+    deadline_ym: "#fDeadline",
+    risco: "#fRisco",
+    search: "#fSearch",
+  };
+  if (mapEl[key]) $(mapEl[key]).value = state.filters[key];
+  if (key === "plan") await loadMeta(true);
+  state.tablePage = 1;
+  await refreshAllViews();
+};
+
+window.quickFilter = async function (key, val) {
+  state.filters[key] = state.filters[key] === val ? "Todos" : val;
+  const mapEl = { demandante: "#fDemandante", modalidade: "#fModalidade", categoria: "#fCategoria" };
+  if (mapEl[key]) $(mapEl[key]).value = state.filters[key];
+  state.tablePage = 1;
+  await refreshAllViews();
+};
+
+/* ---------- Master Refresh ---------- */
+async function refreshAllViews() {
+  setLoading(true);
+  renderActiveFilterChips();
+  try {
+    const qs = buildQueryParams();
+    // Always fetch overview for badges + header count
+    const [ov, fl, cr] = await Promise.all([
+      apiGet(`/api/overview?${qs}`),
+      apiGet(`/api/failures?${qs}`),
+      apiGet(`/api/critical-processes?${qs}`),
+    ]);
+    state.cache.overview = ov;
+    state.cache.failures = fl;
+    state.cache.critical = cr;
+
+    $("#badgeCount").textContent = fmtInt(ov.kpis.total_contracts);
+    $("#badgeFail").textContent = fmtInt(fl.summary.unsuccessful_total);
+    $("#badgeCritical").textContent = fmtInt(cr.summary.total_critical);
+    $("#headerScopeInfo").textContent =
+      `${fmtInt(ov.kpis.total_contracts)} contratações filtradas | Valor anual estimado: ${fmtBRL(ov.kpis.total_value)}`;
+
+    renderOverview(ov);
+    renderFailures(fl);
+    renderCriticalProcesses(cr);
+
+    if (state.activeTab === "details") {
+      await loadContractsTable();
+    } else if (state.activeTab === "bottlenecks") {
+      await loadBottlenecks();
+    } else if (state.activeTab === "docs") {
+      await loadDocumentation();
+    } else if (state.activeTab === "ai") {
+      await loadAIDiagnosis(false);
+    }
+  } catch (err) {
+    console.error(err);
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* ============================================================================
+   TAB 1: SÍNTESE EXECUTIVA
+   ============================================================================ */
+function renderOverview(ov) {
+  const k = ov.kpis;
+  $("#overviewKpis").innerHTML = `
+    <div class="kpi-card hero">
+      <div class="kpi-label">Total de Contratações</div>
+      <div class="kpi-value">${fmtInt(k.total_contracts)}</div>
+      <div class="kpi-sub">Valor Anual: <strong>${fmtBRLShort(k.total_value)}</strong></div>
+    </div>
+    <div class="kpi-card accent-danger">
+      <div class="kpi-label">Contratações Atrasadas</div>
+      <div class="kpi-value" style="color:var(--danger-bar)">${k.delayed_pct}%</div>
+      <div class="kpi-sub">${fmtInt(k.delayed_count)} processos · ${fmtBRLShort(k.delayed_value)}</div>
+    </div>
+    <div class="kpi-card accent-ok">
+      <div class="kpi-label">Concluídas</div>
+      <div class="kpi-value" style="color:var(--ok-text)">${k.completed_pct}%</div>
+      <div class="kpi-sub">${fmtInt(k.completed_count)} finalizadas · ${fmtInt(k.on_time_active_count)} em dia</div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">Mal Sucedidas / Suspensas</div>
+      <div class="kpi-value" style="color:var(--warn-text)">${fmtInt(k.at_risk_total)}</div>
+      <div class="kpi-sub">${fmtInt(k.failed_count)} interr./frustr. · ${fmtInt(k.suspended_count)} suspensas</div>
+    </div>
+    <div class="kpi-card accent-blue">
+      <div class="kpi-label">Tempo Médio Contratação</div>
+      <div class="kpi-value">${k.avg_lead_time_completed_days ? k.avg_lead_time_completed_days + " d" : "N/D"}</div>
+      <div class="kpi-sub">Mediana: ${k.median_lead_time_completed_days ? k.median_lead_time_completed_days + " dias corridos" : "N/D"}</div>
+    </div>
+    <div class="kpi-card accent-teal">
+      <div class="kpi-label">Atraso nas Etapas</div>
+      <div class="kpi-value">${k.delivery_delay_rate_pct}%</div>
+      <div class="kpi-sub">Média ${k.avg_stage_delay_bdays} d.u. de atraso / entrega</div>
+    </div>
+  `;
+
+  // Fluxo Donut
+  renderChart("chartFluxo", {
+    type: "doughnut",
+    data: {
+      labels: ov.fluxo_dist.map((x) => `${x.name} (${x.pct}%)`),
+      datasets: [{
+        data: ov.fluxo_dist.map((x) => x.count),
+        backgroundColor: ["#163840", "#14b8a6", "#64748b"],
+        borderWidth: 2,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: "62%",
+      plugins: {
+        legend: { position: "bottom", labels: { boxWidth: 11, font: { size: 11 } } },
+      },
+    },
+  });
+
+  // Status horizontal bars
+  renderChart("chartStatus", {
+    type: "bar",
+    data: {
+      labels: ov.status_dist.map((x) => x.name),
+      datasets: [{
+        label: "Contratações",
+        data: ov.status_dist.map((x) => x.count),
+        backgroundColor: ov.status_dist.map((x) => {
+          if (x.name === "Concluída") return "#0f766e";
+          if (x.name === "Em andamento") return "#163840";
+          if (x.name === "Interrompida" || x.name === "Frustrada") return "#dc2626";
+          if (x.name === "Suspensa") return "#f59e0b";
+          return "#94a3b8";
+        }),
+        borderRadius: 4,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const row = ov.status_dist[ctx.dataIndex];
+              return ` ${row.count} (${row.pct}%) · ${fmtBRLShort(row.value)}`;
+            },
+          },
+        },
+      },
+      scales: { x: { grid: { color: "#f1f5f9" } }, y: { grid: { display: false } } },
+    },
+  });
+
+  // Cumprimento do Prazo
+  renderChart("chartCumprimento", {
+    type: "bar",
+    data: {
+      labels: ov.cumprimento_dist.map((x) => x.name),
+      datasets: [{
+        label: "Contratações",
+        data: ov.cumprimento_dist.map((x) => x.count),
+        backgroundColor: ov.cumprimento_dist.map((x) => {
+          if (x.name === "Atrasada") return "#dc2626";
+          if (x.name === "Finalizada") return "#0f766e";
+          if (x.name === "Em dia") return "#0284c7";
+          if (x.name === "Interrompida" || x.name === "Frustrada") return "#475569";
+          return "#94a3b8";
+        }),
+        borderRadius: 4,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const row = ov.cumprimento_dist[ctx.dataIndex];
+              return ` ${row.count} (${row.pct}%) · ${fmtBRLShort(row.value)}`;
+            },
+          },
+        },
+      },
+      scales: { x: { grid: { color: "#f1f5f9" } }, y: { grid: { display: false } } },
+    },
+  });
+
+  // Timeline
+  renderChart("chartTimeline", {
+    type: "bar",
+    data: {
+      labels: ov.timeline.map((x) => x.label),
+      datasets: [
+        {
+          label: "Concluídas",
+          data: ov.timeline.map((x) => x.completed),
+          backgroundColor: "#0f766e",
+          borderRadius: 3,
+        },
+        {
+          label: "Atrasadas",
+          data: ov.timeline.map((x) => x.delayed),
+          backgroundColor: "#dc2626",
+          borderRadius: 3,
+        },
+        {
+          label: "Outras (Em dia / Interr. / Susp.)",
+          data: ov.timeline.map((x) => Math.max(0, x.count - x.completed - x.delayed)),
+          backgroundColor: "#94a3b8",
+          borderRadius: 3,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: "top", labels: { boxWidth: 12 } } },
+      scales: {
+        x: { stacked: true, grid: { display: false } },
+        y: { stacked: true, grid: { color: "#f1f5f9" } },
+      },
+    },
+  });
+
+  renderRankings(ov);
+}
+
+window.setOverviewMetric = function (metric) {
+  state.overviewMetric = metric;
+  $$("#metricToggle button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.metric === metric);
+  });
+  if (state.cache.overview) renderRankings(state.cache.overview);
+};
+
+function renderRankings(ov) {
+  const metric = state.overviewMetric;
+  const renderList = (containerId, rows, filterKey) => {
+    const sorted = [...rows].sort((a, b) => (b[metric] || 0) - (a[metric] || 0));
+    const maxVal = sorted.length ? Math.max(...sorted.map((r) => r[metric] || 0), 1) : 1;
+    document.getElementById(containerId).innerHTML = sorted
+      .map((r) => {
+        const w = Math.max(3, Math.round(((r[metric] || 0) / maxVal) * 100));
+        const valText = metric === "count" ? `${fmtInt(r.count)}` : fmtBRLShort(r.value);
+        const isSelected = state.filters[filterKey] === r.name;
+        return `
+          <div class="ranking-item" style="${isSelected ? "background:#ccfbf1; outline:1px solid #0f766e;" : ""}"
+               onclick="quickFilter('${filterKey}', '${escapeHtml(r.name).replace(/'/g, "\\'")}')">
+            <div class="ranking-top">
+              <span class="ranking-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+              <span class="ranking-val">${valText}</span>
+            </div>
+            <div class="ranking-bar-bg">
+              <div class="ranking-bar-fill" style="width:${w}%"></div>
+            </div>
+            <div class="ranking-meta">
+              <span>Atrasadas: <strong style="color:${r.delayed_pct >= 40 ? "#dc2626" : "#475569"}">${r.delayed_count} (${r.delayed_pct}%)</strong></span>
+              <span>Insucessos: ${r.failed_count} · ${r.avg_lead_time_days ? r.avg_lead_time_days + "d méd." : "-"}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("") || "<p style='color:#64748b'>Sem registros.</p>";
+  };
+
+  renderList("rankCategoria", ov.by_categoria, "categoria");
+  renderList("rankModalidade", ov.by_modalidade, "modalidade");
+  renderList("rankDemandante", ov.by_demandante, "demandante");
+}
+
+/* ============================================================================
+   TAB 2: DETALHES DAS CONTRATAÇÕES + RAIO-X DRAWER
+   ============================================================================ */
+async function loadContractsTable() {
+  const qs = buildQueryParams({
+    sort_by: state.tableSort.by,
+    sort_dir: state.tableSort.dir,
+    page: state.tablePage,
+    page_size: state.tablePageSize,
+  });
+  const data = await apiGet(`/api/contracts?${qs}`);
+
+  const rowClass = (cump) => {
+    const l = (cump || "").toLowerCase();
+    if (l.includes("atras")) return "row-atrasada";
+    if (l.includes("finaliz")) return "row-finalizada";
+    if (l.includes("em dia")) return "row-em-dia";
+    if (l.includes("interromp") || l.includes("frustra")) return "row-interrompida";
+    return "row-na";
+  };
+
+  $("#contractsTbody").innerHTML = data.items
+    .map(
+      (c) => `
+      <tr class="clickable-row ${rowClass(c.cumprimento)}" onclick="openContractDrawer('${escapeHtml(c.uid)}')">
+        <td><span class="badge badge-teal">${escapeHtml(c.plan)}</span></td>
+        <td><strong>${escapeHtml(c.demandante)}</strong></td>
+        <td style="white-space:nowrap; font-family:monospace; font-size:12px;">${escapeHtml(c.sei)}</td>
+        <td>${escapeHtml(c.categoria)}</td>
+        <td>${escapeHtml(c.modalidade)}</td>
+        <td style="max-width:300px;" title="${escapeHtml(c.objeto)}">${escapeHtml(c.titulo)}</td>
+        <td style="text-align:right; white-space:nowrap; font-weight:600;">${c.valor_anual ? fmtBRL(c.valor_anual) : "-"}</td>
+        <td style="white-space:nowrap;">${fmtDateBR(c.prazo_conclusao)}</td>
+        <td style="max-width:200px;">${escapeHtml(c.proxima_entrega)}</td>
+        <td><strong>${escapeHtml(c.responsavel_atual)}</strong></td>
+        <td>
+          <div class="prog-wrap">
+            <div class="prog-track"><div class="prog-fill" style="width:${Math.min(100, c.evolucao || 0)}%"></div></div>
+            <span style="font-size:11px; font-weight:700;">${c.evolucao}%</span>
+          </div>
+        </td>
+        <td><span class="badge ${statusBadgeClass(c.status)}">${escapeHtml(c.status)}</span></td>
+      </tr>
+    `
+    )
+    .join("") || `<tr><td colspan="12" style="text-align:center; padding:24px;">Nenhuma contratação encontrada para os filtros selecionados.</td></tr>`;
+
+  const totalPages = Math.max(1, Math.ceil(data.total / state.tablePageSize));
+  $("#contractsPagination").innerHTML = `
+    <span>Exibindo <strong>${data.items.length}</strong> de <strong>${fmtInt(data.total)}</strong> contratações (Página ${data.page} de ${totalPages})</span>
+    <div style="display:flex; gap:6px;">
+      <button class="btn" ${data.page <= 1 ? "disabled" : ""} onclick="changeTablePage(${data.page - 1})">← Anterior</button>
+      <button class="btn" ${data.page >= totalPages ? "disabled" : ""} onclick="changeTablePage(${data.page + 1})">Próxima →</button>
+    </div>
+  `;
+}
+
+window.changeTablePage = async function (p) {
+  state.tablePage = p;
+  setLoading(true);
+  await loadContractsTable();
+  setLoading(false);
+};
+
+function statusBadgeClass(st) {
+  if (st === "Concluída") return "badge-ok";
+  if (st === "Em andamento") return "badge-blue";
+  if (st === "Interrompida" || st === "Frustrada" || st === "Deserta") return "badge-danger";
+  if (st === "Suspensa") return "badge-warn";
+  return "badge-muted";
+}
+
+window.openContractDrawer = async function (uid) {
+  setLoading(true);
+  try {
+    const c = await apiGet(`/api/contracts/${encodeURIComponent(uid)}`);
+    const delRows = (c.deliveries || [])
+      .map((d) => {
+        let stBadge = `<span class="badge badge-muted">Pendente</span>`;
+        if (d.status === "on_time") stBadge = `<span class="badge badge-ok">Em dia (+${d.compliance_days ?? 0} d.u.)</span>`;
+        else if (d.status === "delayed") stBadge = `<span class="badge badge-danger">Atraso (${d.compliance_days} d.u.)</span>`;
+        else if (d.status === "pending_overdue") stBadge = `<span class="badge badge-danger">Pendente atrasada (${d.compliance_days} d.u.)</span>`;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(d.code)}</strong></td>
+            <td>${escapeHtml(d.artifact)}<br><small style="color:#64748b">${escapeHtml(d.macro_phase)}</small></td>
+            <td>${escapeHtml(d.responsible)}</td>
+            <td style="white-space:nowrap">${fmtDateBR(d.planned_date)}</td>
+            <td style="white-space:nowrap">${fmtDateBR(d.actual_date)}</td>
+            <td>${stBadge}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    $("#detailDrawerContent").innerHTML = `
+      <div class="drawer-header">
+        <div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+            <span class="badge badge-teal">${escapeHtml(c.plan)}</span>
+            <span class="badge ${statusBadgeClass(c.status)}">${escapeHtml(c.status)}</span>
+            <span class="badge ${c.cumprimento === "Atrasada" ? "badge-danger" : "badge-muted"}">${escapeHtml(c.cumprimento)}</span>
+            <span class="badge badge-warn">Risco: ${escapeHtml(c.nivel_risco)}</span>
+          </div>
+          <h2 style="font-size:17px; color:var(--sidebar-bg);">${escapeHtml(c.titulo)}</h2>
+          <div style="font-size:12px; color:var(--text-muted); margin-top:3px;">
+            SEI: <strong>${escapeHtml(c.sei)}</strong> · Código: ${escapeHtml(c.code)} · ${escapeHtml(c.demandante_full)}
+          </div>
+        </div>
+        <button class="drawer-close" onclick="closeContractDrawer()">×</button>
+      </div>
+
+      <div class="detail-meta-grid">
+        <div class="detail-meta-box"><small>Valor Anual Estimado</small><strong>${c.valor_anual ? fmtBRL(c.valor_anual) : "Não informado"}</strong></div>
+        <div class="detail-meta-box"><small>Modalidade</small><strong>${escapeHtml(c.modalidade)}</strong></div>
+        <div class="detail-meta-box"><small>Categoria</small><strong>${escapeHtml(c.categoria)}</strong></div>
+        <div class="detail-meta-box"><small>Prazo Conclusão</small><strong>${fmtDateBR(c.prazo_conclusao)}</strong></div>
+        <div class="detail-meta-box"><small>Progresso</small><strong>${c.evolucao}% (${c.deliveries_done}/${c.deliveries_total} etapas)</strong></div>
+        <div class="detail-meta-box"><small>Tempo Real Medido</small><strong>${c.lead_time_days ? c.lead_time_days + " dias corridos" : "Em apuração"}</strong></div>
+      </div>
+
+      <div style="margin-bottom:14px;">
+        <div class="card-title" style="font-size:13px; margin-bottom:4px;">Descrição Completa do Objeto</div>
+        <p style="font-size:12.5px; color:var(--text-secondary); background:#f8fafc; padding:10px; border-radius:8px; border:1px solid var(--border-color);">${escapeHtml(c.objeto)}</p>
+      </div>
+
+      ${c.observacoes ? `
+        <div class="card-title" style="font-size:13px; margin-bottom:5px;">Histórico de Tramitação / Observações SEI</div>
+        <div class="obs-box">${escapeHtml(c.observacoes)}</div>
+      ` : ""}
+
+      <div class="card-title" style="font-size:13px; margin-bottom:8px;">Linha do Tempo de Etapas e Documentos (${c.deliveries.length} entregas)</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Cód.</th>
+              <th>Artefato / Etapa</th>
+              <th>Responsável</th>
+              <th>Planejada</th>
+              <th>Realizada</th>
+              <th>Situação</th>
+            </tr>
+          </thead>
+          <tbody>${delRows || "<tr><td colspan='6' style='text-align:center; padding:16px;'>Sem controle detalhado de etapas (fluxo alternativo ou sem entregas registradas).</td></tr>"}</tbody>
+        </table>
+      </div>
+    `;
+    $("#detailDrawerBackdrop").classList.add("open");
+  } finally {
+    setLoading(false);
+  }
+};
+
+window.closeContractDrawer = function () {
+  $("#detailDrawerBackdrop").classList.remove("open");
+};
+
+/* ============================================================================
+   TAB 3: ESTATÍSTICAS DE PRAZOS & GARGALOS
+   ============================================================================ */
+async function loadBottlenecks() {
+  const qs = buildQueryParams();
+  const bn = await apiGet(`/api/bottlenecks?${qs}`);
+  state.cache.bottlenecks = bn;
+  const ov = state.cache.overview;
+  const k = ov ? ov.kpis : {};
+
+  $("#bottleneckKpis").innerHTML = `
+    <div class="kpi-card hero">
+      <div class="kpi-label">Fluxo Padrão Analisado</div>
+      <div class="kpi-value">${fmtInt(bn.standard_flow_count)}</div>
+      <div class="kpi-sub">Processos com rastreamento por etapa</div>
+    </div>
+    <div class="kpi-card accent-ok">
+      <div class="kpi-label">Entregas Em Dia</div>
+      <div class="kpi-value" style="color:var(--ok-text)">${fmtInt(k.deliveries_on_time)}</div>
+      <div class="kpi-sub">Concluídas dentro do SLA</div>
+    </div>
+    <div class="kpi-card accent-danger">
+      <div class="kpi-label">Entregas Com Atraso</div>
+      <div class="kpi-value" style="color:var(--danger-bar)">${fmtInt(k.deliveries_delayed)}</div>
+      <div class="kpi-sub">Taxa: <strong>${k.delivery_delay_rate_pct}%</strong> · Média ${k.avg_stage_delay_bdays} d.u.</div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">Entregas A Fazer</div>
+      <div class="kpi-value">${fmtInt(k.deliveries_pending)}</div>
+      <div class="kpi-sub">${fmtInt(bn.active_wip_count)} processos ativos em fila</div>
+    </div>
+  `;
+
+  // Top 10 Gargalos
+  const top10 = bn.top_bottlenecks.slice(0, 10);
+  renderChart("chartTopBottlenecks", {
+    type: "bar",
+    data: {
+      labels: top10.map((x) => {
+        const clean = x.artifact.replace(/\s*\([^)]*\)/g, "").trim();
+        return clean.length > 28 ? clean.slice(0, 27) + "…" : clean;
+      }),
+      datasets: [
+        {
+          label: "Entregas com Atraso",
+          data: top10.map((x) => x.delayed),
+          backgroundColor: "#dc2626",
+          borderRadius: 4,
+        },
+        {
+          label: "Atraso Médio (dias úteis)",
+          data: top10.map((x) => x.avg_delay_days),
+          backgroundColor: "#f59e0b",
+          borderRadius: 4,
+        },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { left: 4, right: 10 } },
+      plugins: {
+        legend: { position: "top" },
+        tooltip: {
+          callbacks: {
+            title: (items) => {
+              const s = top10[items[0].dataIndex];
+              return `${s.artifact} (${s.responsible})`;
+            },
+            afterBody: (items) => {
+              const s = top10[items[0].dataIndex];
+              return `Taxa de atraso: ${s.delay_rate_pct}% | Mediana: ${s.median_delay_days} d.u. | P90: ${s.p90_delay_days} d.u. | Índice: ${s.bottleneck_score}`;
+            },
+          },
+        },
+      },
+      scales: { x: { grid: { color: "#f1f5f9" } }, y: { grid: { display: false }, ticks: { font: { size: 11 }, autoSkip: false } } },
+    },
+  });
+
+  // Gargalos por Macro-Fase
+  renderChart("chartPhaseBottlenecks", {
+    type: "bar",
+    data: {
+      labels: bn.by_phase.map((p) => p.phase),
+      datasets: [
+        { label: "Em dia", data: bn.by_phase.map((p) => p.on_time), backgroundColor: "#10b981", borderRadius: 4 },
+        { label: "Com atraso", data: bn.by_phase.map((p) => p.delayed), backgroundColor: "#ef4444", borderRadius: 4 },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "top" },
+        tooltip: {
+          callbacks: {
+            afterBody: (items) => {
+              const p = bn.by_phase[items[0].dataIndex];
+              return `Taxa atraso: ${p.delay_rate_pct}% | Atraso médio: ${p.avg_delay_days} d.u.`;
+            },
+          },
+        },
+      },
+      scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, grid: { color: "#f1f5f9" } } },
+    },
+  });
+
+  renderLeadTimeChart(bn);
+
+  // WIP Table
+  $("#wipTbody").innerHTML = bn.current_wip
+    .map(
+      (w) => `
+      <tr>
+        <td><strong>${escapeHtml(w.stage)}</strong></td>
+        <td>${escapeHtml(w.responsible)}</td>
+        <td style="text-align:right; font-weight:700;">${fmtInt(w.count)}</td>
+        <td style="text-align:right;"><span class="badge ${w.delayed_count > 0 ? "badge-danger" : "badge-ok"}">${fmtInt(w.delayed_count)}</span></td>
+        <td style="text-align:right; white-space:nowrap;">${fmtBRLShort(w.value)}</td>
+      </tr>
+    `
+    )
+    .join("") || "<tr><td colspan='5' style='text-align:center; padding:16px;'>Sem processos ativos pendentes.</td></tr>";
+
+  // Heatmap Matrix by Responsible
+  const maxOnR = Math.max(...bn.by_responsible.map((r) => r.on_time), 1);
+  const maxDelR = Math.max(...bn.by_responsible.map((r) => r.delayed), 1);
+  const maxPenR = Math.max(...bn.by_responsible.map((r) => r.pending), 1);
+
+  $("#respMatrixTbody").innerHTML = bn.by_responsible
+    .map((r) => {
+      const gAlpha = (0.1 + 0.55 * (r.on_time / maxOnR)).toFixed(2);
+      const rAlpha = (0.08 + 0.6 * (r.delayed / maxDelR)).toFixed(2);
+      const pAlpha = (0.08 + 0.45 * (r.pending / maxPenR)).toFixed(2);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(r.responsible)}</strong></td>
+          <td class="heat-cell" style="background:rgba(16,185,129,${gAlpha})">${fmtInt(r.on_time)}</td>
+          <td class="heat-cell" style="background:rgba(239,68,68,${rAlpha})">${fmtInt(r.delayed)}</td>
+          <td class="heat-cell" style="background:rgba(100,116,139,${pAlpha})">${fmtInt(r.pending)}</td>
+          <td style="text-align:right; font-weight:700; color:${r.delay_rate_pct >= 50 ? "#dc2626" : "#0f172a"}">${r.delay_rate_pct}%</td>
+          <td style="text-align:right;">${r.avg_delay_days} d.u.</td>
+          <td style="text-align:right;">${r.p90_delay_days} d.u.</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  renderStageMatrix(bn);
+}
+
+function renderLeadTimeChart(bn) {
+  const keyMap = {
+    modalidade: bn.lead_time_by_modalidade,
+    categoria: bn.lead_time_by_categoria,
+    demandante: bn.lead_time_by_demandante,
+  };
+  const rows = (keyMap[state.ltGroup] || []).filter((x) => x.avg_days_completed || x.avg_days_all).slice(0, 12);
+  const datasets = [
+    {
+      label: "Média Real Concluídas (dias corridos)",
+      data: rows.map((r) => r.avg_days_completed ?? 0),
+      backgroundColor: "#15363f",
+      borderRadius: 4,
+    },
+  ];
+  if (state.ltGroup === "modalidade") {
+    datasets.push({
+      label: "Prazo Normativo Estimado (dias corridos)",
+      data: rows.map((r) => r.normative_calendar_est ?? 0),
+      backgroundColor: "#14b8a6",
+      borderRadius: 4,
+    });
+  } else {
+    datasets.push({
+      label: "Mediana Concluídas (dias)",
+      data: rows.map((r) => r.median_days_completed ?? 0),
+      backgroundColor: "#14b8a6",
+      borderRadius: 4,
+    });
+  }
+  renderChart("chartLeadTime", {
+    type: "bar",
+    data: { labels: rows.map((r) => r.name), datasets },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: "top" } },
+      scales: { x: { grid: { color: "#f1f5f9" } }, y: { grid: { display: false }, ticks: { font: { size: 11 } } } },
+    },
+  });
+}
+
+function renderStageMatrix(bn) {
+  const rows = [...bn.by_stage];
+  if (state.stageSort === "score") {
+    rows.sort((a, b) => b.bottleneck_score - a.bottleneck_score || b.delayed - a.delayed);
+  } else {
+    rows.sort((a, b) => a.id - b.id);
+  }
+  const maxOn = Math.max(...rows.map((r) => r.on_time), 1);
+  const maxDel = Math.max(...rows.map((r) => r.delayed), 1);
+  const maxPen = Math.max(...rows.map((r) => r.pending), 1);
+
+  $("#stageMatrixTbody").innerHTML = rows
+    .map((s) => {
+      const gA = (0.08 + 0.55 * (s.on_time / maxOn)).toFixed(2);
+      const rA = (0.06 + 0.62 * (s.delayed / maxDel)).toFixed(2);
+      const pA = (0.06 + 0.42 * (s.pending / maxPen)).toFixed(2);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(s.code)}</strong></td>
+          <td><strong>${escapeHtml(s.artifact)}</strong></td>
+          <td><small>${escapeHtml(s.macro_phase)}</small></td>
+          <td>${escapeHtml(s.responsible)}</td>
+          <td style="text-align:right">${s.standard_days} d.u.</td>
+          <td class="heat-cell" style="background:rgba(16,185,129,${gA})">${fmtInt(s.on_time)}</td>
+          <td class="heat-cell" style="background:rgba(239,68,68,${rA})">${fmtInt(s.delayed)}</td>
+          <td class="heat-cell" style="background:rgba(100,116,139,${pA})">${fmtInt(s.pending)}</td>
+          <td style="text-align:right; font-weight:700; color:${s.delay_rate_pct >= 50 ? "#dc2626" : "#0f172a"}">${s.delay_rate_pct}%</td>
+          <td style="text-align:right">${s.avg_delay_days} d.u.</td>
+          <td style="text-align:right"><span class="badge ${s.bottleneck_score >= 40 ? "badge-danger" : s.bottleneck_score >= 15 ? "badge-warn" : "badge-muted"}">${s.bottleneck_score}</span></td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+/* ============================================================================
+   TAB 4: CONTRATAÇÕES MAL SUCEDIDAS & RISCOS
+   ============================================================================ */
+function renderFailures(fl) {
+  const s = fl.summary;
+  $("#failureKpis").innerHTML = `
+    <div class="kpi-card accent-danger">
+      <div class="kpi-label">Interrompidas / Frustradas</div>
+      <div class="kpi-value" style="color:var(--danger-bar)">${fmtInt(s.failed_count)}</div>
+      <div class="kpi-sub">Valor: ${fmtBRLShort(s.value_failed)}</div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">Processos Suspensos</div>
+      <div class="kpi-value" style="color:var(--warn-text)">${fmtInt(s.suspended_count)}</div>
+      <div class="kpi-sub">Valor: ${fmtBRLShort(s.value_suspended)}</div>
+    </div>
+    <div class="kpi-card hero">
+      <div class="kpi-label">Valor Total Impactado</div>
+      <div class="kpi-value">${fmtBRLShort(s.value_unsuccessful_total)}</div>
+      <div class="kpi-sub">${s.unsuccessful_pct}% das contratações do recorte</div>
+    </div>
+    <div class="kpi-card accent-blue">
+      <div class="kpi-label">Esforço Desperdiçado</div>
+      <div class="kpi-value">${fmtInt(s.wasted_deliveries_total)}</div>
+      <div class="kpi-sub">Média de ${s.avg_deliveries_before_stop} etapas feitas antes de parar</div>
+    </div>
+  `;
+
+  renderChart("chartFailReasons", {
+    type: "bar",
+    data: {
+      labels: fl.by_reason.map((x) => x.reason),
+      datasets: [{
+        label: "Ocorrências",
+        data: fl.by_reason.map((x) => x.count),
+        backgroundColor: "#dc2626",
+        borderRadius: 4,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => {
+              const r = fl.by_reason[ctx.dataIndex];
+              return ` ${r.count} casos (${r.pct}%) · ${fmtBRLShort(r.value)}`;
+            },
+          },
+        },
+      },
+      scales: { x: { grid: { color: "#f1f5f9" } }, y: { grid: { display: false }, ticks: { font: { size: 11 } } } },
+    },
+  });
+
+  renderChart("chartDeathPhase", {
+    type: "bar",
+    data: {
+      labels: fl.by_death_phase.map((x) => x.phase),
+      datasets: [{
+        label: "Processos parados nesta fase",
+        data: fl.by_death_phase.map((x) => x.count),
+        backgroundColor: "#f59e0b",
+        borderRadius: 4,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false }, ticks: { font: { size: 11 } } }, y: { grid: { color: "#f1f5f9" } } },
+    },
+  });
+
+  const fillFailTable = (tbodyId, rows) => {
+    document.getElementById(tbodyId).innerHTML = rows
+      .map(
+        (r) => `
+        <tr>
+          <td><strong>${escapeHtml(r.name)}</strong></td>
+          <td style="text-align:right">${fmtInt(r.total)}</td>
+          <td style="text-align:right; color:#dc2626; font-weight:700;">${fmtInt(r.failed)}</td>
+          <td style="text-align:right; color:#b45309; font-weight:700;">${fmtInt(r.suspended)}</td>
+          <td style="text-align:right"><span class="badge ${r.unsuccessful_rate_pct >= 25 ? "badge-danger" : "badge-warn"}">${r.unsuccessful_rate_pct}%</span></td>
+          <td style="text-align:right; white-space:nowrap">${fmtBRLShort(r.value_impacted)}</td>
+        </tr>
+      `
+      )
+      .join("") || "<tr><td colspan='6' style='text-align:center; padding:14px;'>Sem ocorrências.</td></tr>";
+  };
+
+  fillFailTable("failDemandanteTbody", fl.by_demandante);
+  fillFailTable("failModalidadeTbody", fl.by_modalidade);
+
+  $("#failItemsTbody").innerHTML = fl.items
+    .map(
+      (c) => `
+      <tr class="clickable-row" onclick="openContractDrawer('${escapeHtml(c.uid)}')">
+        <td><span class="badge badge-teal">${escapeHtml(c.plan)}</span></td>
+        <td><strong>${escapeHtml(c.demandante)}</strong></td>
+        <td style="font-family:monospace; font-size:12px; white-space:nowrap;">${escapeHtml(c.sei)}</td>
+        <td style="max-width:290px;">${escapeHtml(c.titulo)}</td>
+        <td><span class="badge ${statusBadgeClass(c.status)}">${escapeHtml(c.status)}</span></td>
+        <td><span class="badge badge-muted">${escapeHtml(c.classified_reason)}</span></td>
+        <td style="text-align:right">${c.deliveries_done}/${c.deliveries_total}</td>
+        <td style="text-align:right; white-space:nowrap; font-weight:700;">${c.valor_anual ? fmtBRL(c.valor_anual) : "-"}</td>
+      </tr>
+    `
+    )
+    .join("") || "<tr><td colspan='8' style='text-align:center; padding:18px;'>Nenhuma contratação mal sucedida/suspensa neste recorte.</td></tr>";
+}
+
+/* ============================================================================
+   TAB 4B: PROCESSOS CRÍTICOS PRIORITÁRIOS (AMOSTRA SEI)
+   ============================================================================ */
+function renderCriticalProcesses(cr) {
+  if (!cr) return;
+  const s = cr.summary;
+  $("#criticalKpis").innerHTML = `
+    <div class="kpi-card hero">
+      <div class="kpi-label">Processos Críticos Prioritários</div>
+      <div class="kpi-value">${fmtInt(s.total_critical)}</div>
+      <div class="kpi-sub">Valor Anual Envolvido: <strong>${fmtBRLShort(s.total_value)}</strong></div>
+    </div>
+    <div class="kpi-card accent-danger">
+      <div class="kpi-label">Classificação Risco Crítico</div>
+      <div class="kpi-value" style="color:var(--danger-bar)">${fmtInt(s.risk_critical_count)}</div>
+      <div class="kpi-sub">Prioridade máxima de intervenção</div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">Com Prazo Atrasado</div>
+      <div class="kpi-value" style="color:var(--warn-text)">${fmtInt(s.delayed_count)}</div>
+      <div class="kpi-sub">Ultrapassaram o cronograma planejado</div>
+    </div>
+    <div class="kpi-card accent-blue">
+      <div class="kpi-label">Interrompidos / Frustr. / Susp.</div>
+      <div class="kpi-value">${fmtInt(s.failed_suspended_count)}</div>
+      <div class="kpi-sub">Com paralisação ou impedimento formal</div>
+    </div>
+  `;
+
+  let rows = cr.items || [];
+  if (state.criticalFilter === "risk_critical") {
+    rows = rows.filter((c) => c.nivel_risco === "Crítico");
+  } else if (state.criticalFilter === "delayed") {
+    rows = rows.filter((c) => c.cumprimento === "Atrasada");
+  } else if (state.criticalFilter === "failed") {
+    rows = rows.filter((c) => ["Interrompida", "Frustrada", "Deserta", "Suspensa"].includes(c.status));
+  }
+
+  $("#criticalTbody").innerHTML = rows
+    .map((c) => {
+      const rCls = c.nivel_risco === "Crítico" ? "badge-danger" : c.nivel_risco === "Alto" ? "badge-warn" : "badge-muted";
+      const obsShort = c.observacoes ? (c.observacoes.length > 160 ? c.observacoes.slice(0, 160) + "..." : c.observacoes) : "-";
+      return `
+        <tr class="clickable-row" onclick="openContractDrawer('${escapeHtml(c.uid)}')">
+          <td><span class="badge badge-teal">${escapeHtml(c.plan)}</span></td>
+          <td><strong>${escapeHtml(c.demandante)}</strong></td>
+          <td style="font-family:monospace; font-size:12px; white-space:nowrap;">${escapeHtml(c.sei)}</td>
+          <td style="max-width:250px;" title="${escapeHtml(c.titulo)}"><strong>${escapeHtml(c.titulo)}</strong><br><small style="color:#64748b">${escapeHtml(c.modalidade)}</small></td>
+          <td><span class="badge ${rCls}">${escapeHtml(c.nivel_risco)}</span></td>
+          <td>
+            <span class="badge ${statusBadgeClass(c.status)}">${escapeHtml(c.status)}</span><br>
+            <small style="color:${c.cumprimento === "Atrasada" ? "#dc2626" : "#475569"}; font-weight:600;">${escapeHtml(c.cumprimento)}</small>
+          </td>
+          <td style="max-width:190px;"><strong>${escapeHtml(c.proxima_entrega)}</strong><br><small style="color:#64748b">${escapeHtml(c.responsavel_atual)}</small></td>
+          <td style="max-width:280px; font-size:11.8px; color:#475569;">${escapeHtml(obsShort)}</td>
+          <td style="text-align:right; white-space:nowrap; font-weight:700; color:#dc2626;">${c.valor_anual ? fmtBRL(c.valor_anual) : "-"}</td>
+        </tr>
+      `;
+    })
+    .join("") || "<tr><td colspan='9' style='text-align:center; padding:22px;'>Nenhum processo crítico encontrado para este filtro.</td></tr>";
+}
+
+/* ============================================================================
+   TAB 5: DOCUMENTAÇÃO NECESSÁRIA & SIMULADOR DE PRAZOS
+   ============================================================================ */
+async function loadDocumentation() {
+  const params = new URLSearchParams();
+  if (state.docPlan) params.set("plan", state.docPlan);
+  if (state.docModality) params.set("modalidade", state.docModality);
+  if (state.filters.demandante !== "Todos") params.set("demandante", state.filters.demandante);
+  if (state.filters.categoria !== "Todos") params.set("categoria", state.filters.categoria);
+
+  const doc = await apiGet(`/api/documentation?${params.toString()}`);
+  state.cache.docs = doc;
+  state.docPlan = doc.plan_catalog;
+  state.docModality = doc.selected_modality;
+
+  $("#docModSelect").innerHTML = doc.available_modalities
+    .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+    .join("");
+  $("#docModSelect").value = doc.selected_modality;
+
+  const extra = Math.max(0, Math.round(doc.total_realistic_bdays - doc.total_standard_bdays));
+  $("#docKpis").innerHTML = `
+    <div class="kpi-card hero">
+      <div class="kpi-label">Documentos / Entregas</div>
+      <div class="kpi-value">${fmtInt(doc.total_steps)}</div>
+      <div class="kpi-sub">${escapeHtml(doc.selected_modality)}</div>
+    </div>
+    <div class="kpi-card accent-teal">
+      <div class="kpi-label">Prazo Normativo Padrão</div>
+      <div class="kpi-value">${fmtInt(doc.total_standard_bdays)} d.u.</div>
+      <div class="kpi-sub">≈ ${Math.round(doc.total_standard_bdays * 1.43)} dias corridos</div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">Prazo Realista (c/ Histórico)</div>
+      <div class="kpi-value" style="color:var(--warn-text)">${Math.round(doc.total_realistic_bdays)} d.u.</div>
+      <div class="kpi-sub">+${extra} dias úteis de margem recomendada</div>
+    </div>
+    <div class="kpi-card accent-danger">
+      <div class="kpi-label">Documentos Críticos</div>
+      <div class="kpi-value" style="color:var(--danger-bar)">${doc.steps.filter((s) => s.risk_level === "Crítico").length}</div>
+      <div class="kpi-sub">Etapas com alta incidência histórica de atraso</div>
+    </div>
+  `;
+
+  $("#docStepsTbody").innerHTML = doc.steps
+    .map((st) => {
+      const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
+      return `
+        <tr>
+          <td>${st.sequence}</td>
+          <td><strong>${escapeHtml(st.code)}</strong></td>
+          <td><strong>${escapeHtml(st.artifact)}</strong></td>
+          <td><small>${escapeHtml(st.macro_phase)}</small></td>
+          <td>${escapeHtml(st.responsible)}</td>
+          <td style="text-align:right">${st.standard_days} d.u.</td>
+          <td style="text-align:right; color:#64748b">${st.cumulative_days} d.u.</td>
+          <td style="text-align:right; font-weight:700; color:${st.hist_delay_rate_pct >= 50 ? "#dc2626" : "#0f172a"}">${st.hist_delay_rate_pct}% (${st.hist_avg_delay_bdays}d)</td>
+          <td style="text-align:right; font-weight:700;">${st.realistic_days} d.u.</td>
+          <td><span class="badge ${rCls}">${st.risk_level}</span></td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  await runSimulator();
+}
+
+async function runSimulator() {
+  if (!state.docModality) return;
+  const res = await apiPost("/api/simulator", {
+    plan: state.docPlan,
+    modalidade: state.docModality,
+    target_date: $("#simDate").value || "2027-06-30",
+    mode: $("#simMode").value,
+  });
+  if (res.error) return;
+
+  const sm = res.summary;
+  if (sm.mode === "backward") {
+    $("#simSummary").innerHTML = `
+      <div class="kpi-card accent-teal">
+        <div class="kpi-label">Data Desejada de Conclusão</div>
+        <div class="kpi-value">${fmtDateBR(sm.target_conclusion_date)}</div>
+        <div class="kpi-sub">Alvo definido para assinatura/publicação</div>
+      </div>
+      <div class="kpi-card accent-blue">
+        <div class="kpi-label">Início Recomendado (Padrão)</div>
+        <div class="kpi-value">${fmtDateBR(sm.recommended_start_normative)}</div>
+        <div class="kpi-sub">${sm.total_standard_bdays} dias úteis (considerando feriados TSE)</div>
+      </div>
+      <div class="kpi-card accent-danger">
+        <div class="kpi-label">Início Seguro (Realista)</div>
+        <div class="kpi-value" style="color:var(--danger-bar)">${fmtDateBR(sm.recommended_start_realistic)}</div>
+        <div class="kpi-sub">${sm.total_realistic_bdays} d.u. (+${sm.extra_buffer_bdays} d.u. de margem histórica)</div>
+      </div>
+    `;
+  } else {
+    $("#simSummary").innerHTML = `
+      <div class="kpi-card accent-blue">
+        <div class="kpi-label">Data de Início</div>
+        <div class="kpi-value">${fmtDateBR(sm.start_date)}</div>
+        <div class="kpi-sub">Abertura do processo</div>
+      </div>
+      <div class="kpi-card accent-teal">
+        <div class="kpi-label">Conclusão Prevista (Padrão)</div>
+        <div class="kpi-value">${fmtDateBR(sm.projected_end_normative)}</div>
+        <div class="kpi-sub">${sm.total_standard_bdays} dias úteis</div>
+      </div>
+      <div class="kpi-card accent-warn">
+        <div class="kpi-label">Conclusão Realista (c/ Atrasos)</div>
+        <div class="kpi-value" style="color:var(--warn-text)">${fmtDateBR(sm.projected_end_realistic)}</div>
+        <div class="kpi-sub">${sm.total_realistic_bdays} d.u. (+${sm.extra_buffer_bdays} d.u.)</div>
+      </div>
+    `;
+  }
+
+  $("#simTbody").innerHTML = res.schedule
+    .map((r) => {
+      const rCls = r.risk_level === "Crítico" ? "badge-danger" : r.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
+      return `
+        <tr>
+          <td>${r.sequence}</td>
+          <td><strong>${escapeHtml(r.artifact)}</strong></td>
+          <td>${escapeHtml(r.responsible)}</td>
+          <td style="text-align:right">${r.standard_days} d.u.</td>
+          <td style="text-align:right">${r.realistic_days} d.u.</td>
+          <td style="white-space:nowrap; font-weight:600;">${fmtDateBR(r.normative_date)}</td>
+          <td style="white-space:nowrap; font-weight:700; color:#b45309;">${fmtDateBR(r.realistic_date)}</td>
+          <td><span class="badge ${rCls}">${r.risk_level}</span></td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+/* ============================================================================
+   TAB 6: DIAGNÓSTICO COM IA + CHAT
+   ============================================================================ */
+function startAiLoadingModal() {
+  const backdrop = $("#aiLoadingModalBackdrop");
+  const scopeParts = [];
+  if (state.filters.plan !== "Todos") scopeParts.push(state.filters.plan);
+  if (state.filters.demandante !== "Todos") scopeParts.push(state.filters.demandante);
+  if (state.filters.modalidade !== "Todos") scopeParts.push(state.filters.modalidade);
+  if (state.filters.categoria !== "Todos") scopeParts.push(state.filters.categoria);
+  $("#aiModalScope").textContent = scopeParts.length ? `Recorte: ${scopeParts.join(" · ")}` : "Recorte: Visão Consolidada";
+
+  const stepMeta = [
+    { pct: 22, text: "Consolidando indicadores e gargalos do recorte..." },
+    { pct: 48, text: "Minerando histórico SEI e causas de insucesso..." },
+    { pct: 74, text: "Consultando motor Gemini disponível na API..." },
+    { pct: 90, text: "Redigindo parecer executivo e plano de ação..." },
+  ];
+
+  const setStage = (idx) => {
+    const m = stepMeta[Math.min(idx, stepMeta.length - 1)];
+    $("#aiModalProgressFill").style.width = `${m.pct}%`;
+    $("#aiModalPercent").textContent = `${m.pct}%`;
+    $("#aiModalStatusText").textContent = m.text;
+    $$("#aiModalSteps .ai-step-item").forEach((el, i) => {
+      el.classList.remove("active", "done");
+      const icon = el.querySelector(".ai-step-icon");
+      if (i < idx) {
+        el.classList.add("done");
+        icon.textContent = "✓";
+      } else if (i === idx) {
+        el.classList.add("active");
+        icon.textContent = "◌";
+      } else {
+        icon.textContent = "○";
+      }
+    });
+  };
+
+  setStage(0);
+  backdrop.classList.add("open");
+
+  const timers = [
+    setTimeout(() => setStage(1), 650),
+    setTimeout(() => setStage(2), 1450),
+    setTimeout(() => setStage(3), 2600),
+  ];
+
+  return async function finishAiLoadingModal(success = true) {
+    timers.forEach(clearTimeout);
+    $$("#aiModalSteps .ai-step-item").forEach((el) => {
+      el.classList.remove("active");
+      el.classList.add("done");
+      el.querySelector(".ai-step-icon").textContent = "✓";
+    });
+    $("#aiModalProgressFill").style.width = "100%";
+    $("#aiModalPercent").textContent = "100%";
+    $("#aiModalStatusText").textContent = success
+      ? "Parecer concluído! Exibindo resultados..."
+      : "Diagnóstico analítico pronto.";
+    await new Promise((r) => setTimeout(r, 420));
+    backdrop.classList.remove("open");
+  };
+}
+
+async function loadAIDiagnosis(useGemini = false) {
+  let finishModal = null;
+  if (useGemini) {
+    finishModal = startAiLoadingModal();
+  } else {
+    setLoading(true);
+  }
+  try {
+    const apiKey = $("#geminiKeyInput").value.trim() || sessionStorage.getItem("gemini_api_key") || "";
+    if ($("#geminiKeyInput").value.trim()) {
+      sessionStorage.setItem("gemini_api_key", $("#geminiKeyInput").value.trim());
+    }
+
+    const diag = await apiPost("/api/ai/diagnose", {
+      ...state.filters,
+      use_gemini: useGemini,
+      api_key: apiKey || null,
+    });
+    state.cache.ai = diag;
+    if (finishModal) {
+      await finishModal(Boolean(diag.llm_narrative));
+      finishModal = null;
+    }
+
+    $("#aiScopeTitle").textContent = diag.scope_label;
+    $("#aiExecSummary").textContent = diag.executive_summary;
+
+    const hc = $("#aiHealthCircle");
+    hc.textContent = diag.health.score;
+    hc.className = `health-circle health-${diag.health.level}`;
+    $("#aiHealthGrade").textContent = diag.health.grade;
+
+    // Benchmark card
+    const bCard = $("#aiBenchmarkCard");
+    if (diag.benchmark) {
+      const b = diag.benchmark;
+      const fmtDelta = (d, invertGood = true) => {
+        const bad = invertGood ? d > 2 : d < -2;
+        const good = invertGood ? d < -2 : d > 2;
+        const cls = bad ? "badge-danger" : good ? "badge-ok" : "badge-muted";
+        const sign = d > 0 ? "+" : "";
+        return `<span class="badge ${cls}">${sign}${d} p.p. vs média</span>`;
+      };
+      bCard.style.display = "block";
+      bCard.innerHTML = `
+        <div class="card-title" style="margin-bottom:10px;">Benchmark Comparativo: Recorte Atual vs Média Global do Órgão</div>
+        <div class="grid-3" style="margin-bottom:0;">
+          <div class="detail-meta-box">
+            <small>Taxa de Atraso</small>
+            <strong>${b.scope_delayed_pct}%</strong> <span style="color:#64748b; font-size:12px;">(Órgão: ${b.global_delayed_pct}%)</span>
+            <div style="margin-top:4px;">${fmtDelta(b.delta_delayed_pp, true)}</div>
+          </div>
+          <div class="detail-meta-box">
+            <small>Taxa de Insucesso (Inter./Frust.)</small>
+            <strong>${b.scope_failed_pct}%</strong> <span style="color:#64748b; font-size:12px;">(Órgão: ${b.global_failed_pct}%)</span>
+            <div style="margin-top:4px;">${fmtDelta(b.delta_failed_pp, true)}</div>
+          </div>
+          <div class="detail-meta-box">
+            <small>Taxa de Conclusão</small>
+            <strong>${b.scope_completed_pct}%</strong> <span style="color:#64748b; font-size:12px;">(Órgão: ${b.global_completed_pct}%)</span>
+            <div style="margin-top:4px;">${fmtDelta(b.delta_completed_pp, false)}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      bCard.style.display = "none";
+    }
+
+    // Gemini narrative
+    const gCard = $("#aiGeminiNarrativeCard");
+    if (diag.llm_narrative) {
+      gCard.style.display = "block";
+      gCard.innerHTML = `
+        <div class="card-header">
+          <div class="card-title" style="color:#1d4ed8;">✦ Parecer Executivo Generativo (Google Gemini)</div>
+          <span class="badge badge-blue">${escapeHtml(diag.llm_model || "IA Generativa")}</span>
+        </div>
+        <div style="font-size:13px; line-height:1.6;">${simpleMarkdownToHtml(diag.llm_narrative)}</div>
+      `;
+    } else if (diag.llm_error) {
+      gCard.style.display = "block";
+      gCard.innerHTML = `<div style="color:#991b1b;"><strong>Aviso Gemini:</strong> ${escapeHtml(diag.llm_error)} (O diagnóstico analítico estruturado abaixo segue 100% ativo).</div>`;
+    } else {
+      gCard.style.display = "none";
+    }
+
+    // Diagnóstico nas 3 Fases (Interna, Externa, Gestão/Execução)
+    $("#aiLifecycleGrid").innerHTML = (diag.lifecycle_phases || [])
+      .map((ph) => {
+        const crit = ph.critical_stage;
+        const borderTop = ph.is_most_critical ? "3px solid #dc2626" : "3px solid #0f766e";
+        const critHtml = crit
+          ? `
+            <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:9px 11px; margin-bottom:10px;">
+              <div style="font-size:10.5px; text-transform:uppercase; font-weight:700; color:#991b1b;">Etapa Mais Crítica da Fase</div>
+              <div style="font-size:13px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(crit.code)} — ${escapeHtml(crit.artifact)}</div>
+              <div style="font-size:11.5px; color:#475569; margin-top:3px;">
+                Resp.: <strong>${escapeHtml(crit.responsible)}</strong> ·
+                <strong style="color:#dc2626;">${fmtInt(crit.delayed)} atrasos (${crit.delay_rate_pct}%)</strong> ·
+                Média <strong>${crit.avg_delay_days} d.u.</strong>
+              </div>
+            </div>
+          `
+          : `
+            <div style="background:#ecfdf5; border:1px solid #a7f3d0; border-radius:8px; padding:9px 11px; margin-bottom:10px; font-size:12px; color:#065f46;">
+              Nenhum atraso registrado nesta fase para o recorte atual.
+            </div>
+          `;
+
+        const stagesHtml = ph.delayed_stages && ph.delayed_stages.length
+          ? ph.delayed_stages
+              .map(
+                (st) => `
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; padding:5px 0; border-bottom:1px dashed #e2e8f0; font-size:11.8px;">
+                  <div style="min-width:0;">
+                    <strong style="color:var(--sidebar-bg);">${escapeHtml(st.code)}</strong> ${escapeHtml(st.artifact)}
+                    <div style="font-size:10.8px; color:#64748b;">${escapeHtml(st.responsible)}</div>
+                  </div>
+                  <div style="text-align:right; white-space:nowrap;">
+                    <span class="badge badge-danger">${fmtInt(st.delayed)} (${st.delay_rate_pct}%)</span>
+                    <div style="font-size:10.5px; color:#991b1b; font-weight:600;">${st.avg_delay_days} d.u. méd.</div>
+                  </div>
+                </div>
+              `
+              )
+              .join("")
+          : `<div style="font-size:12px; color:#64748b;">Sem etapas com atraso nesta fase (${fmtInt(ph.on_time)} em dia · ${fmtInt(ph.pending)} a fazer).</div>`;
+
+        return `
+          <div style="background:#f8fafc; border:1px solid var(--border-color); border-top:${borderTop}; border-radius:10px; padding:13px 14px; display:flex; flex-direction:column;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;">
+              <strong style="font-size:13.5px; color:var(--sidebar-bg);">${escapeHtml(ph.phase)}</strong>
+              ${ph.is_most_critical ? `<span class="badge badge-danger">MAIS CRÍTICA</span>` : ""}
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:12px; margin-bottom:10px; color:var(--text-secondary);">
+              <span>Atrasos: <strong style="color:#dc2626;">${fmtInt(ph.delayed)}</strong> (${ph.delay_rate_pct}%)</span>
+              <span>Média: <strong>${ph.avg_delay_days} d.u.</strong></span>
+              <span>Em dia: <strong style="color:#065f46;">${fmtInt(ph.on_time)}</strong></span>
+            </div>
+            ${critHtml}
+            <div style="font-size:11px; text-transform:uppercase; font-weight:700; color:var(--text-muted); margin-bottom:4px;">Atrasos por Etapa na Fase</div>
+            <div style="flex:1; max-height:240px; overflow-y:auto; padding-right:2px;">
+              ${stagesHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Key Findings
+    $("#aiFindingsList").innerHTML = diag.key_findings
+      .map(
+        (f) => `
+        <div class="finding-card ${f.severity}">
+          <div style="font-weight:700; margin-bottom:4px;">${escapeHtml(f.title)}</div>
+          <div style="font-size:12.8px; color:var(--text-secondary);">${escapeHtml(f.detail)}</div>
+        </div>
+      `
+      )
+      .join("") || "<p style='color:#64748b'>Sem achados para este filtro.</p>";
+
+    // Recommendations
+    $("#aiRecsList").innerHTML = diag.recommendations
+      .map((r) => {
+        const pBadge = r.priority.startsWith("P1") ? "badge-danger" : r.priority.startsWith("P2") ? "badge-warn" : "badge-blue";
+        return `
+          <div class="rec-card">
+            <div class="rec-header">
+              <div>
+                <span class="badge ${pBadge}">${escapeHtml(r.priority)}</span>
+                <span class="badge badge-teal">${escapeHtml(r.category)}</span>
+              </div>
+              <span style="font-size:11.5px; color:var(--text-muted); font-weight:600;">Área-alvo: ${escapeHtml(r.target_area)}</span>
+            </div>
+            <div style="font-size:14px; font-weight:700; color:var(--sidebar-bg); margin-bottom:5px;">${escapeHtml(r.title)}</div>
+            <div style="font-size:12px; color:#64748b; margin-bottom:6px;"><strong>Evidência:</strong> ${escapeHtml(r.evidence)}</div>
+            <div style="font-size:12.8px; margin-bottom:6px;"><strong>Ação Recomendada:</strong> ${escapeHtml(r.action)}</div>
+            <div style="font-size:12px; color:#065f46; background:#ecfdf5; padding:6px 9px; border-radius:6px;"><strong>Impacto Esperado:</strong> ${escapeHtml(r.expected_impact)}</div>
+          </div>
+        `;
+      })
+      .join("") || "<p style='color:#64748b'>Nenhuma recomendação crítica pendente.</p>";
+  } finally {
+    if (finishModal) await finishModal(false);
+    setLoading(false);
+  }
+}
+
+async function sendChatQuestion(questionText) {
+  const q = (questionText || $("#chatInput").value || "").trim();
+  if (!q) return;
+  $("#chatInput").value = "";
+
+  const box = $("#chatMessages");
+  box.innerHTML += `<div class="chat-msg user">${escapeHtml(q)}</div>`;
+  const thinkingId = `think-${Date.now()}`;
+  box.innerHTML += `<div class="chat-msg bot" id="${thinkingId}">Analisando dados filtrados...</div>`;
+  box.scrollTop = box.scrollHeight;
+
+  try {
+    const apiKey = $("#geminiKeyInput").value.trim() || sessionStorage.getItem("gemini_api_key") || "";
+    const res = await apiPost("/api/ai/chat", {
+      question: q,
+      ...state.filters,
+      api_key: apiKey || null,
+    });
+    const el = document.getElementById(thinkingId);
+    if (el) {
+      el.innerHTML =
+        simpleMarkdownToHtml(res.answer) +
+        `<div style="margin-top:6px; font-size:10.5px; color:#64748b;">Motor: ${escapeHtml(res.engine)}</div>`;
+    }
+  } catch (err) {
+    const el = document.getElementById(thinkingId);
+    if (el) el.textContent = "Erro ao consultar o assistente: " + err.message;
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ============================================================================
+   EVENT LISTENERS & INITIALIZATION
+   ============================================================================ */
+function wireEvents() {
+  // Navigation Tabs
+  $$("#mainTabs .nav-tab").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      $$("#mainTabs .nav-tab").forEach((b) => b.classList.remove("active"));
+      $$(".tab-panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      state.activeTab = btn.dataset.tab;
+      document.getElementById(`tab-${state.activeTab}`).classList.add("active");
+
+      setLoading(true);
+      try {
+        if (state.activeTab === "details") await loadContractsTable();
+        if (state.activeTab === "bottlenecks") await loadBottlenecks();
+        if (state.activeTab === "docs") await loadDocumentation();
+        if (state.activeTab === "ai") await loadAIDiagnosis(false);
+      } finally {
+        setLoading(false);
+      }
+    });
+  });
+
+  $("#btnJumpAi").addEventListener("click", () => {
+    document.querySelector('#mainTabs .nav-tab[data-tab="ai"]').click();
+  });
+
+  // Sidebar Filter Selects
+  const bindSelect = (elId, key, reloadMetaOnChange = false) => {
+    $(elId).addEventListener("change", async (e) => {
+      state.filters[key] = e.target.value;
+      state.tablePage = 1;
+      if (reloadMetaOnChange) await loadMeta(true);
+      await refreshAllViews();
+    });
+  };
+  bindSelect("#fPlan", "plan", true);
+  bindSelect("#fDemandante", "demandante");
+  bindSelect("#fModalidade", "modalidade");
+  bindSelect("#fCategoria", "categoria");
+  bindSelect("#fStatus", "status");
+  bindSelect("#fCumprimento", "cumprimento");
+  bindSelect("#fDeadline", "deadline_ym");
+  bindSelect("#fRisco", "risco");
+
+  // Search debounce
+  let searchTimer = null;
+  $("#fSearch").addEventListener("input", (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      state.filters.search = e.target.value;
+      state.tablePage = 1;
+      await refreshAllViews();
+    }, 280);
+  });
+
+  // Clear filters
+  $("#btnClearFilters").addEventListener("click", async () => {
+    state.filters = {
+      plan: "Todos",
+      demandante: "Todos",
+      modalidade: "Todos",
+      categoria: "Todos",
+      status: "Todos",
+      cumprimento: "Todos",
+      deadline_ym: "Todos",
+      risco: "Todos",
+      search: "",
+    };
+    $("#fSearch").value = "";
+    state.tablePage = 1;
+    await loadMeta(false);
+    await refreshAllViews();
+  });
+
+  // Metric toggle (Count vs Value)
+  $$("#metricToggle button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$("#metricToggle button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.overviewMetric = btn.dataset.metric;
+      if (state.cache.overview) renderRankings(state.cache.overview);
+    });
+  });
+
+  // Lead Time group toggle
+  $$("#ltGroupToggle button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$("#ltGroupToggle button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.ltGroup = btn.dataset.lt;
+      if (state.cache.bottlenecks) renderLeadTimeChart(state.cache.bottlenecks);
+    });
+  });
+
+  // Stage matrix sort toggle
+  $$("#stageSortToggle button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$("#stageSortToggle button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.stageSort = btn.dataset.sort;
+      if (state.cache.bottlenecks) renderStageMatrix(state.cache.bottlenecks);
+    });
+  });
+
+  // Critical processes sub-filter toggle
+  $$("#criticalFilterToggle button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$("#criticalFilterToggle button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.criticalFilter = btn.dataset.cfilter;
+      if (state.cache.critical) renderCriticalProcesses(state.cache.critical);
+    });
+  });
+
+  // Table sortable headers
+  $$("#contractsTable thead th.sortable").forEach((th) => {
+    th.addEventListener("click", async () => {
+      const col = th.dataset.sort;
+      if (state.tableSort.by === col) {
+        state.tableSort.dir = state.tableSort.dir === "asc" ? "desc" : "asc";
+      } else {
+        state.tableSort.by = col;
+        state.tableSort.dir = col === "valor_anual" || col === "evolucao" ? "desc" : "asc";
+      }
+      state.tablePage = 1;
+      setLoading(true);
+      await loadContractsTable();
+      setLoading(false);
+    });
+  });
+
+  // Documentation & Simulator controls
+  $("#docPlanSelect").addEventListener("change", async (e) => {
+    state.docPlan = e.target.value;
+    state.docModality = null;
+    await loadDocumentation();
+  });
+  $("#docModSelect").addEventListener("change", async (e) => {
+    state.docModality = e.target.value;
+    await loadDocumentation();
+  });
+  $("#btnRunSim").addEventListener("click", runSimulator);
+
+  // AI & Chat
+  const savedKey = sessionStorage.getItem("gemini_api_key");
+  if (savedKey) $("#geminiKeyInput").value = savedKey;
+
+  $("#btnRunGemini").addEventListener("click", () => loadAIDiagnosis(true));
+  $("#btnSendChat").addEventListener("click", () => sendChatQuestion());
+  $("#chatInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") sendChatQuestion();
+  });
+  $$(".quick-prompt-btn").forEach((b) => {
+    b.addEventListener("click", () => sendChatQuestion(b.dataset.q));
+  });
+
+  // Export CSV
+  $("#btnExportCsv").addEventListener("click", () => {
+    const qs = buildQueryParams();
+    window.location.href = `/api/export/csv?${qs}`;
+  });
+
+  // Drawer close on backdrop click
+  $("#detailDrawerBackdrop").addEventListener("click", (e) => {
+    if (e.target.id === "detailDrawerBackdrop") closeContractDrawer();
+  });
+
+  // Upload modal
+  const closeUpload = () => $("#uploadModalBackdrop").classList.remove("open");
+  $("#btnOpenUpload").addEventListener("click", () => {
+    $("#uploadStatusMsg").textContent = "";
+    $("#uploadModalBackdrop").classList.add("open");
+  });
+  $("#btnCloseUpload").addEventListener("click", closeUpload);
+  $("#btnCancelUpload").addEventListener("click", closeUpload);
+  $("#btnConfirmUpload").addEventListener("click", async () => {
+    const file = $("#uploadFileInput").files[0];
+    if (!file) {
+      $("#uploadStatusMsg").innerHTML = `<span style="color:#dc2626">Selecione um arquivo .xlsx primeiro.</span>`;
+      return;
+    }
+    const fd = new FormData();
+    fd.append("file", file);
+    const lbl = $("#uploadPlanLabel").value.trim();
+    if (lbl) fd.append("plan_label", lbl);
+    $("#uploadStatusMsg").textContent = "Processando planilha...";
+    try {
+      const resp = await fetch("/api/upload", { method: "POST", body: fd });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "Falha ao importar");
+      $("#uploadStatusMsg").innerHTML = `<span style="color:#065f46"><strong>Sucesso!</strong> ${data.contracts_loaded} contratações carregadas em "${escapeHtml(data.plan)}".</span>`;
+      await loadMeta(false);
+      await refreshAllViews();
+      setTimeout(closeUpload, 1100);
+    } catch (err) {
+      $("#uploadStatusMsg").innerHTML = `<span style="color:#dc2626">${escapeHtml(err.message)}</span>`;
+    }
+  });
+}
+
+(async function init() {
+  wireEvents();
+  setLoading(true);
+  try {
+    await loadMeta(false);
+    await refreshAllViews();
+  } finally {
+    setLoading(false);
+  }
+})();

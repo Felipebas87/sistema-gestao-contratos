@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Secretaria de Auditoria | Gestão e Diagnóstico de Contratações</title>
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico" />
+  <link rel="shortcut icon" href="/static/favicon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="globalLoader" class="loader-overlay">Atualizando painel...</div>
+
+  <div class="app-shell">
+    <!-- SIDEBAR DE FILTROS GLOBAIS -->
+    <aside class="sidebar">
+      <div class="brand-header">
+        <div class="brand-logo">SAU</div>
+        <div>
+          <div class="brand-title">Secretaria de Auditoria</div>
+          <div class="brand-subtitle">Gestão & Diagnóstico de Contratações</div>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn-sidebar" id="btnClearFilters" title="Limpar todos os filtros">↺ Limpar filtros</button>
+        <button class="btn-sidebar accent" id="btnOpenUpload" title="Importar nova planilha Excel">⬆ Planilha</button>
+      </div>
+
+      <div class="filter-group">
+        <label for="fPlan">Plano Geral de Contratação</label>
+        <select id="fPlan"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fDemandante">Demandante / Unidade</label>
+        <select id="fDemandante"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fModalidade">Modalidade de Contratação</label>
+        <select id="fModalidade"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fCategoria">Categoria do Objeto</label>
+        <select id="fCategoria"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fStatus">Status da Contratação</label>
+        <select id="fStatus"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fCumprimento">Cumprimento do Prazo</label>
+        <select id="fCumprimento"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fDeadline">Ano | Mês Prazo Conclusão</label>
+        <select id="fDeadline"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fRisco">Nível de Risco</label>
+        <select id="fRisco"></select>
+      </div>
+
+      <div class="filter-group">
+        <label for="fSearch">Busca (SEI, Objeto, Observação)</label>
+        <input type="text" id="fSearch" placeholder="Ex: 2024.00..., TI, limpeza..." />
+      </div>
+
+      <div class="sidebar-footer">
+        <div style="font-weight:700; color:#d1fae5; margin-bottom:4px;">Bases Carregadas</div>
+        <div id="sidebarDatasets"></div>
+      </div>
+    </aside>
+
+    <!-- ÁREA PRINCIPAL -->
+    <div class="main-area">
+      <header class="top-header">
+        <div class="header-row">
+          <div class="header-title-wrap">
+            <h1>PLANO GERAL DE CONTRATAÇÕES — DIAGNÓSTICO INTEGRADO</h1>
+            <div class="header-meta">
+              <span id="headerScopeInfo">Carregando base...</span>
+              <div id="activeFilterChips" class="active-filters-bar"></div>
+            </div>
+          </div>
+          <div class="header-buttons">
+            <button class="btn" id="btnExportCsv">⬇ Exportar CSV</button>
+            <button class="btn btn-ai" id="btnJumpAi">✦ Diagnóstico IA</button>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" id="mainTabs">
+          <button type="button" class="nav-tab active" data-tab="overview">Visão Geral</button>
+          <button type="button" class="nav-tab" data-tab="details">Detalhes <span class="tab-badge" id="badgeCount">0</span></button>
+          <button type="button" class="nav-tab" data-tab="bottlenecks">Prazos & Gargalos</button>
+          <button type="button" class="nav-tab" data-tab="failures">Mal Sucedidas <span class="tab-badge" id="badgeFail">0</span></button>
+          <button type="button" class="nav-tab" data-tab="critical">Processos Críticos <span class="tab-badge" id="badgeCritical">0</span></button>
+          <button type="button" class="nav-tab" data-tab="docs">Documentação & Simulador</button>
+          <button type="button" class="nav-tab" data-tab="ai">✦ Diagnóstico IA</button>
+        </nav>
+      </header>
+
+      <main class="content-body">
+        <!-- ===================== ABA 1: SÍNTESE EXECUTIVA ===================== -->
+        <section id="tab-overview" class="tab-panel active">
+          <div class="kpi-grid" id="overviewKpis"></div>
+
+          <div class="grid-12-7-5">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Fluxo & Composição das Contratações</div>
+                  <div class="card-subtitle">Fluxo Padrão vs Alternativo e distribuição por Status</div>
+                </div>
+              </div>
+              <div class="grid-2" style="margin-bottom:0;">
+                <div class="chart-box short"><canvas id="chartFluxo"></canvas></div>
+                <div class="chart-box short"><canvas id="chartStatus"></canvas></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Cumprimento do Prazo</div>
+                  <div class="card-subtitle">Situação de pontualidade do portfólio filtrado</div>
+                </div>
+              </div>
+              <div class="chart-box short"><canvas id="chartCumprimento"></canvas></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Nº de Contratações por Prazo de Conclusão (Ano | Mês)</div>
+                <div class="card-subtitle">Concentração de vencimentos destacando atrasadas vs concluídas/no prazo</div>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="chartTimeline"></canvas></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Visão Segmentada por Categoria, Modalidade e Demandante</div>
+                <div class="card-subtitle">Clique em qualquer barra para aplicar filtro instantâneo</div>
+              </div>
+              <div class="segmented" id="metricToggle" style="scroll-margin-top:140px;">
+                <button type="button" class="active" data-metric="count" onclick="setOverviewMetric('count')">Nº de contratações</button>
+                <button type="button" data-metric="value" onclick="setOverviewMetric('value')">Valor estimado (R$)</button>
+              </div>
+            </div>
+            <div class="grid-3" style="margin-bottom:0;">
+              <div>
+                <div class="card-title" style="font-size:13px; margin-bottom:8px;">Categoria do Objeto</div>
+                <div id="rankCategoria" class="ranking-list"></div>
+              </div>
+              <div>
+                <div class="card-title" style="font-size:13px; margin-bottom:8px;">Modalidade de Contratação</div>
+                <div id="rankModalidade" class="ranking-list"></div>
+              </div>
+              <div>
+                <div class="card-title" style="font-size:13px; margin-bottom:8px;">Demandante</div>
+                <div id="rankDemandante" class="ranking-list"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 2: DETALHES DAS CONTRATAÇÕES ===================== -->
+        <section id="tab-details" class="tab-panel">
+          <div class="legend-bar">
+            <strong>Cumprimento do prazo:</strong>
+            <span><i class="legend-dot" style="background:#ef4444"></i>Atrasada</span>
+            <span><i class="legend-dot" style="background:#eab308"></i>Em dia</span>
+            <span><i class="legend-dot" style="background:#10b981"></i>Finalizada</span>
+            <span><i class="legend-dot" style="background:#475569"></i>Interrompida / Frustrada</span>
+            <span><i class="legend-dot" style="background:#cbd5e1"></i>Não se aplica</span>
+            <span style="margin-left:auto; color:#0f766e; font-weight:600;">💡 Clique em qualquer linha para abrir o Raio-X completo de etapas e histórico SEI</span>
+          </div>
+
+          <div class="card">
+            <div class="table-wrap" style="max-height:62vh;">
+              <table id="contractsTable">
+                <thead>
+                  <tr>
+                    <th class="sortable" data-sort="plan">Plano</th>
+                    <th class="sortable" data-sort="demandante">Demandante</th>
+                    <th class="sortable" data-sort="sei">Protocolo SEI</th>
+                    <th class="sortable" data-sort="categoria">Categoria</th>
+                    <th class="sortable" data-sort="modalidade">Modalidade</th>
+                    <th>Objeto</th>
+                    <th class="sortable" data-sort="valor_anual">Valor Estimado</th>
+                    <th class="sortable" data-sort="prazo_conclusao">Prazo Conclusão</th>
+                    <th>Próxima Entrega</th>
+                    <th>Responsável</th>
+                    <th class="sortable" data-sort="evolucao">Evolução</th>
+                    <th class="sortable" data-sort="status">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="contractsTbody"></tbody>
+              </table>
+            </div>
+            <div class="pagination" id="contractsPagination"></div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 3: ESTATÍSTICAS DE PRAZOS & GARGALOS ===================== -->
+        <section id="tab-bottlenecks" class="tab-panel">
+          <div class="kpi-grid" id="bottleneckKpis"></div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Top 10 Etapas com Maior Índice de Gargalo</div>
+                  <div class="card-subtitle">Combina volume de atrasos, taxa de atraso (%) e severidade média (dias úteis)</div>
+                </div>
+              </div>
+              <div class="chart-box tall"><canvas id="chartTopBottlenecks"></canvas></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Gargalos por Macro-Fase do Processo</div>
+                  <div class="card-subtitle">Entregas concluídas em dia vs com atraso em cada macro-etapa</div>
+                </div>
+              </div>
+              <div class="chart-box tall"><canvas id="chartPhaseBottlenecks"></canvas></div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Tempo Médio de Contratação (Lead Time Real)</div>
+                  <div class="card-subtitle">Dias corridos médios das contratações concluídas vs normativo estimado</div>
+                </div>
+                <div class="segmented" id="ltGroupToggle">
+                  <button class="active" data-lt="modalidade">Modalidade</button>
+                  <button data-lt="categoria">Categoria</button>
+                  <button data-lt="demandante">Demandante</button>
+                </div>
+              </div>
+              <div class="chart-box"><canvas id="chartLeadTime"></canvas></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Onde os Processos Estão Parados Agora (Fila WIP)</div>
+                  <div class="card-subtitle">Processos ativos/suspensos agrupados pela próxima entrega pendente</div>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:280px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Etapa / Próxima Entrega</th>
+                      <th>Responsável</th>
+                      <th style="text-align:right">Total</th>
+                      <th style="text-align:right">Atrasados</th>
+                      <th style="text-align:right">Valor Represado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="wipTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Matriz de Desempenho por Responsável (Visão BI + Severidade)</div>
+                <div class="card-subtitle">Entregas realizadas em dia, com atraso, a fazer, taxa de atraso e atraso médio em dias úteis</div>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Responsável</th>
+                    <th style="text-align:right">Em dia</th>
+                    <th style="text-align:right">Com atraso</th>
+                    <th style="text-align:right">A fazer</th>
+                    <th style="text-align:right">Taxa Atraso</th>
+                    <th style="text-align:right">Atraso Médio (d.u.)</th>
+                    <th style="text-align:right">P90 Atraso (d.u.)</th>
+                  </tr>
+                </thead>
+                <tbody id="respMatrixTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Matriz Completa de Entregas por Etapa / Produto</div>
+                <div class="card-subtitle">Detalhamento de todas as entregas do fluxo padrão com diagnóstico de atraso</div>
+              </div>
+              <div class="segmented" id="stageSortToggle">
+                <button class="active" data-sort="score">Ordenar por Maior Gargalo</button>
+                <button data-sort="sequence">Ordenar por Sequência (E1..E37)</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:460px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Produto / Artefato</th>
+                    <th>Macro-Fase</th>
+                    <th>Responsável</th>
+                    <th style="text-align:right">Prazo (d.u.)</th>
+                    <th style="text-align:right">Em dia</th>
+                    <th style="text-align:right">Com atraso</th>
+                    <th style="text-align:right">A fazer</th>
+                    <th style="text-align:right">% Atraso</th>
+                    <th style="text-align:right">Média Atraso</th>
+                    <th style="text-align:right">Índice Gargalo</th>
+                  </tr>
+                </thead>
+                <tbody id="stageMatrixTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 4: CONTRATAÇÕES MAL SUCEDIDAS & RISCOS ===================== -->
+        <section id="tab-failures" class="tab-panel">
+          <div class="kpi-grid" id="failureKpis"></div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Causas-Raiz de Interrupção, Frustração e Suspensão</div>
+                  <div class="card-subtitle">Combinando motivos oficiais + mineração inteligente do histórico SEI</div>
+                </div>
+              </div>
+              <div class="chart-box"><canvas id="chartFailReasons"></canvas></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Em Qual Macro-Fase o Processo Para / Falha</div>
+                  <div class="card-subtitle">Evidencia retrabalho e esforço desperdiçado antes da paralisação</div>
+                </div>
+              </div>
+              <div class="chart-box"><canvas id="chartDeathPhase"></canvas></div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Taxa de Insucesso por Demandante</div>
+                  <div class="card-subtitle">Volume de interrompidas/frustradas/suspensas e valor impactado</div>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:280px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Demandante</th>
+                      <th style="text-align:right">Total</th>
+                      <th style="text-align:right">Inter./Frust.</th>
+                      <th style="text-align:right">Suspensas</th>
+                      <th style="text-align:right">% Insucesso</th>
+                      <th style="text-align:right">Valor Impactado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="failDemandanteTbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Insucesso por Modalidade & Classificação de Risco</div>
+                  <div class="card-subtitle">Modalidades mais afetadas por interrupções/frustrações</div>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:280px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Modalidade</th>
+                      <th style="text-align:right">Total</th>
+                      <th style="text-align:right">Inter./Frust.</th>
+                      <th style="text-align:right">Suspensas</th>
+                      <th style="text-align:right">% Insucesso</th>
+                      <th style="text-align:right">Valor Impactado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="failModalidadeTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Relação de Contratações Mal Sucedidas e Suspensas</div>
+                <div class="card-subtitle">Clique em qualquer registro para ver o histórico completo no Raio-X</div>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:420px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Plano</th>
+                    <th>Demandante</th>
+                    <th>Protocolo SEI</th>
+                    <th>Objeto</th>
+                    <th>Status</th>
+                    <th>Causa-Raiz Identificada</th>
+                    <th style="text-align:right">Etapas Feitas</th>
+                    <th style="text-align:right">Valor Anual</th>
+                  </tr>
+                </thead>
+                <tbody id="failItemsTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 4B: PROCESSOS CRÍTICOS PRIORITÁRIOS ===================== -->
+        <section id="tab-critical" class="tab-panel">
+          <div class="kpi-grid" id="criticalKpis"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Processos Críticos Prioritários (Amostra e Histórico SEI)</div>
+                <div class="card-subtitle">Ordenados por nível de risco, situação de prazo e valor estimado — clique em qualquer registro para abrir o Raio-X completo</div>
+              </div>
+              <div class="segmented" id="criticalFilterToggle">
+                <button type="button" class="active" data-cfilter="all">Todos Críticos</button>
+                <button type="button" data-cfilter="risk_critical">Risco Crítico</button>
+                <button type="button" data-cfilter="delayed">Atrasados</button>
+                <button type="button" data-cfilter="failed">Interr. / Frustr. / Susp.</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:64vh;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Plano</th>
+                    <th>Demandante</th>
+                    <th>Protocolo SEI</th>
+                    <th>Objeto</th>
+                    <th>Risco</th>
+                    <th>Status / Prazo</th>
+                    <th>Parado em / Responsável</th>
+                    <th>Resumo SEI (Observações)</th>
+                    <th style="text-align:right">Valor Anual</th>
+                  </tr>
+                </thead>
+                <tbody id="criticalTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 5: DOCUMENTAÇÃO & SIMULADOR ===================== -->
+        <section id="tab-docs" class="tab-panel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Mapa de Documentação Necessária & Fluxo por Modalidade</div>
+                <div class="card-subtitle">Todos os artefatos obrigatórios, responsáveis, prazo normativo e risco histórico real de atraso</div>
+              </div>
+              <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                <select id="docPlanSelect" class="btn"></select>
+                <select id="docModSelect" class="btn"></select>
+              </div>
+            </div>
+
+            <div class="kpi-grid" id="docKpis" style="margin-top:8px;"></div>
+
+            <div class="table-wrap" style="max-height:460px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Seq.</th>
+                    <th>Cód.</th>
+                    <th>Documento / Artefato Necessário</th>
+                    <th>Macro-Fase</th>
+                    <th>Responsável</th>
+                    <th style="text-align:right">Prazo Padrão</th>
+                    <th style="text-align:right">Acumulado</th>
+                    <th style="text-align:right">Taxa Atraso Hist.</th>
+                    <th style="text-align:right">Prazo Realista</th>
+                    <th>Risco Hist.</th>
+                  </tr>
+                </thead>
+                <tbody id="docStepsTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Simulador Inteligente de Cronograma (com Feriados TSE)</div>
+                <div class="card-subtitle">Compare o cronograma normativo padrão com o cronograma realista ajustado pelo histórico de atrasos</div>
+              </div>
+            </div>
+            <div class="sim-controls">
+              <div class="sim-field">
+                <label>Modo de Cálculo</label>
+                <select id="simMode">
+                  <option value="backward">Retroativo (a partir da Data Desejada de Conclusão)</option>
+                  <option value="forward">Prospectivo (a partir da Data de Início)</option>
+                </select>
+              </div>
+              <div class="sim-field">
+                <label>Data de Referência</label>
+                <input type="date" id="simDate" value="2027-06-30" />
+              </div>
+              <button class="btn btn-primary" id="btnRunSim" style="height:36px;">▶ Simular Cronograma</button>
+            </div>
+            <div id="simSummary" class="kpi-grid"></div>
+            <div class="table-wrap" style="max-height:380px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Seq.</th>
+                    <th>Documento / Entrega</th>
+                    <th>Responsável</th>
+                    <th style="text-align:right">Dias Padrão</th>
+                    <th style="text-align:right">Dias Realista</th>
+                    <th>Data Normativa</th>
+                    <th>Data Realista (c/ margem)</th>
+                    <th>Alerta</th>
+                  </tr>
+                </thead>
+                <tbody id="simTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== ABA 6: DIAGNÓSTICO COM IA ===================== -->
+        <section id="tab-ai" class="tab-panel">
+          <div class="ai-hero-banner">
+            <div style="flex:1; min-width:260px;">
+              <div style="font-size:11.5px; text-transform:uppercase; letter-spacing:0.06em; color:#99f6e4; font-weight:700;">
+                ✦ Motor de Diagnóstico Inteligente — Recorte Dinâmico
+              </div>
+              <h2 id="aiScopeTitle" style="font-size:18px; margin-top:4px; margin-bottom:6px;">Carregando diagnóstico...</h2>
+              <p id="aiExecSummary" style="font-size:13px; color:#e2f5f3; max-width:780px;"></p>
+            </div>
+            <div class="health-gauge">
+              <div id="aiHealthCircle" class="health-circle health-neutral">--</div>
+              <div>
+                <div style="font-size:11px; text-transform:uppercase; color:#99f6e4; font-weight:700;">Saúde do Processo</div>
+                <div id="aiHealthGrade" style="font-size:14px; font-weight:700;">--</div>
+                <div style="font-size:11px; color:#cbd5e1; margin-top:2px;">Escala 0 a 100</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Painel de Filtro Rápido para IA + Chave Gemini opcional -->
+          <div class="card" style="padding:12px 16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                <strong>Escopo do Diagnóstico:</strong> Responde em tempo real aos filtros de <em>Plano, Demandante, Modalidade e Categoria</em> na barra lateral.
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <input type="password" id="geminiKeyInput" placeholder="Gemini API Key (opcional p/ parecer generativo)" style="padding:6px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px; width:275px;" />
+                <button class="btn btn-ai" id="btnRunGemini">✦ Gerar Parecer Gemini</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="aiBenchmarkCard" class="card" style="display:none;"></div>
+          <div id="aiGeminiNarrativeCard" class="card" style="display:none; border-left:4px solid #1d4ed8;"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Diagnóstico por Fase da Contratação (Etapa Crítica & Atrasos)</div>
+                <div class="card-subtitle">Análise detalhada das 3 macro-fases: Planejamento (Interna), Seleção do Fornecedor (Externa) e Gestão/Execução Contratual</div>
+              </div>
+            </div>
+            <div id="aiLifecycleGrid" class="grid-3" style="margin-bottom:0; align-items:stretch;"></div>
+          </div>
+
+          <div class="grid-2" style="align-items:stretch;">
+            <div style="display:flex; flex-direction:column; gap:16px;">
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">Evidências e Pontos Críticos Identificados</div>
+                    <div class="card-subtitle">Diagnóstico automático de atrasos, gargalos, insucessos e tempo médio</div>
+                  </div>
+                </div>
+                <div id="aiFindingsList"></div>
+              </div>
+
+              <div class="card" style="margin-bottom:0; flex:1; display:flex; flex-direction:column;">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">Assistente Diagnóstico (Pergunte aos Dados)</div>
+                    <div class="card-subtitle">Consulte gargalos, atrasos, demandantes ou melhorias no recorte atual</div>
+                  </div>
+                </div>
+                <div class="quick-prompts">
+                  <button class="quick-prompt-btn" data-q="Onde estão os maiores gargalos e atrasos?">Maiores gargalos</button>
+                  <button class="quick-prompt-btn" data-q="Por que as contratações estão sendo interrompidas ou frustradas?">Causas de insucesso</button>
+                  <button class="quick-prompt-btn" data-q="Qual o tempo médio de contratação por modalidade?">Tempo médio</button>
+                  <button class="quick-prompt-btn" data-q="Quais melhorias devemos priorizar agora?">Sugestões de melhoria</button>
+                </div>
+                <div class="chat-container" style="flex:1;">
+                  <div class="chat-messages" id="chatMessages">
+                    <div class="chat-msg bot">
+                      Olá! Sou seu assistente de diagnóstico de contratações. Filtre por <strong>Demandante</strong>, <strong>Modalidade</strong> ou <strong>Categoria</strong> na barra lateral e faça perguntas sobre atrasos, gargalos, insucessos ou melhorias.
+                    </div>
+                  </div>
+                  <div class="chat-input-row">
+                    <input type="text" id="chatInput" placeholder="Ex: Qual etapa mais atrasa nesta modalidade?" />
+                    <button class="btn btn-primary" id="btnSendChat">Enviar</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex; flex-direction:column;">
+              <div class="card" style="margin-bottom:0; flex:1;">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">Plano de Ação & Sugestões de Melhoria Priorizadas</div>
+                    <div class="card-subtitle">Recomendações práticas fundamentadas nos gargalos reais do recorte</div>
+                  </div>
+                </div>
+                <div id="aiRecsList"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- DRAWER RAIO-X DO PROCESSO -->
+  <div id="detailDrawerBackdrop" class="drawer-backdrop">
+    <div class="drawer" id="detailDrawerContent"></div>
+  </div>
+
+  <!-- MODAL IMPORTAÇÃO DE PLANILHA -->
+  <div id="uploadModalBackdrop" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="font-size:16px; color:var(--sidebar-bg);">Importar Nova Planilha Excel (.xlsx)</h3>
+        <button class="drawer-close" id="btnCloseUpload">×</button>
+      </div>
+      <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
+        O sistema reconhece automaticamente os formatos <strong>PGC (aba CONTRATAÇÕES)</strong> e <strong>Cronograma Integrado PCA (aba Contratações)</strong>.
+      </p>
+      <div class="sim-field" style="margin-bottom:12px;">
+        <label>Rótulo do Plano (opcional)</label>
+        <input type="text" id="uploadPlanLabel" placeholder="Ex: PCA 2027" />
+      </div>
+      <div class="sim-field" style="margin-bottom:16px;">
+        <label>Arquivo .xlsx</label>
+        <input type="file" id="uploadFileInput" accept=".xlsx" />
+      </div>
+      <div id="uploadStatusMsg" style="font-size:12.5px; margin-bottom:10px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn" id="btnCancelUpload">Cancelar</button>
+        <button class="btn btn-primary" id="btnConfirmUpload">Importar e Atualizar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL CARREGAMENTO IA -->
+  <div id="aiLoadingModalBackdrop" class="modal-backdrop">
+    <div class="modal-box ai-modal-box">
+      <div class="ai-modal-top">
+        <div class="ai-spinner">✦</div>
+        <div>
+          <h3 style="font-size:16px; color:var(--sidebar-bg); margin:0;">Gerando Parecer Executivo com IA</h3>
+          <div id="aiModalScope" style="font-size:12px; color:var(--text-muted); margin-top:2px;">Preparando recorte...</div>
+        </div>
+      </div>
+
+      <div class="ai-progress-wrap">
+        <div class="ai-progress-header">
+          <span id="aiModalStatusText">Iniciando análise...</span>
+          <strong id="aiModalPercent">0%</strong>
+        </div>
+        <div class="ai-progress-track">
+          <div id="aiModalProgressFill" class="ai-progress-fill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <div id="aiModalSteps" class="ai-steps-list">
+        <div class="ai-step-item" data-step="0">
+          <span class="ai-step-icon">○</span>
+          <div>
+            <strong>1. Consolidando indicadores e gargalos</strong>
+            <small>Calculando atrasos por etapa, responsáveis, lead time e fila WIP</small>
+          </div>
+        </div>
+        <div class="ai-step-item" data-step="1">
+          <span class="ai-step-icon">○</span>
+          <div>
+            <strong>2. Minerando histórico SEI e insucessos</strong>
+            <small>Extraindo processos críticos e causas-raiz das observações</small>
+          </div>
+        </div>
+        <div class="ai-step-item" data-step="2">
+          <span class="ai-step-icon">○</span>
+          <div>
+            <strong>3. Consultando motor Gemini disponível</strong>
+            <small>Descobrindo o modelo ativo e enviando dossiê estruturado</small>
+          </div>
+        </div>
+        <div class="ai-step-item" data-step="3">
+          <span class="ai-step-icon">○</span>
+          <div>
+            <strong>4. Redigindo parecer e plano de ação</strong>
+            <small>Estruturando recomendações práticas e impacto esperado</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
