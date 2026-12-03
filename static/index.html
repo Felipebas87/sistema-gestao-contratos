@@ -267,14 +267,14 @@
                 </div>
               </div>
               <div class="table-wrap" style="max-height:280px;">
-                <table>
+                <table id="wipTable">
                   <thead>
                     <tr>
-                      <th>Etapa / Próxima Entrega</th>
-                      <th>Responsável</th>
-                      <th style="text-align:right">Total</th>
-                      <th style="text-align:right">Atrasados</th>
-                      <th style="text-align:right">Valor Represado</th>
+                      <th class="sortable" data-scol="stage">Etapa / Próxima Entrega</th>
+                      <th class="sortable" data-scol="responsible">Responsável</th>
+                      <th class="sortable" data-scol="count" data-stype="num" style="text-align:right">Total</th>
+                      <th class="sortable" data-scol="delayed_count" data-stype="num" style="text-align:right">Atrasados</th>
+                      <th class="sortable" data-scol="value" data-stype="num" style="text-align:right">Valor Represado</th>
                     </tr>
                   </thead>
                   <tbody id="wipTbody"></tbody>
@@ -291,16 +291,16 @@
               </div>
             </div>
             <div class="table-wrap">
-              <table>
+              <table id="respMatrixTable">
                 <thead>
                   <tr>
-                    <th>Responsável</th>
-                    <th style="text-align:right">Em dia</th>
-                    <th style="text-align:right">Com atraso</th>
-                    <th style="text-align:right">A fazer</th>
-                    <th style="text-align:right">Taxa Atraso</th>
-                    <th style="text-align:right">Atraso Médio (d.u.)</th>
-                    <th style="text-align:right">P90 Atraso (d.u.)</th>
+                    <th class="sortable" data-scol="responsible">Responsável</th>
+                    <th class="sortable" data-scol="on_time" data-stype="num" style="text-align:right">Em dia</th>
+                    <th class="sortable" data-scol="delayed" data-stype="num" style="text-align:right">Com atraso</th>
+                    <th class="sortable" data-scol="pending" data-stype="num" style="text-align:right">A fazer</th>
+                    <th class="sortable" data-scol="delay_rate_pct" data-stype="num" style="text-align:right">Taxa Atraso</th>
+                    <th class="sortable" data-scol="avg_delay_days" data-stype="num" style="text-align:right">Atraso Médio (d.u.)</th>
+                    <th class="sortable" data-scol="p90_delay_days" data-stype="num" style="text-align:right">P90 Atraso (d.u.)</th>
                   </tr>
                 </thead>
                 <tbody id="respMatrixTbody"></tbody>
@@ -320,20 +320,20 @@
               </div>
             </div>
             <div class="table-wrap" style="max-height:460px;">
-              <table>
+              <table id="stageMatrixTable">
                 <thead>
                   <tr>
-                    <th>ID</th>
-                    <th>Produto / Artefato</th>
-                    <th>Macro-Fase</th>
-                    <th>Responsável</th>
-                    <th style="text-align:right">Prazo (d.u.)</th>
-                    <th style="text-align:right">Em dia</th>
-                    <th style="text-align:right">Com atraso</th>
-                    <th style="text-align:right">A fazer</th>
-                    <th style="text-align:right">% Atraso</th>
-                    <th style="text-align:right">Média Atraso</th>
-                    <th style="text-align:right">Índice Gargalo</th>
+                    <th class="sortable" data-scol="id" data-stype="num">ID</th>
+                    <th class="sortable" data-scol="artifact">Produto / Artefato</th>
+                    <th class="sortable" data-scol="macro_phase">Macro-Fase</th>
+                    <th class="sortable" data-scol="responsible">Responsável</th>
+                    <th class="sortable" data-scol="standard_days" data-stype="num" style="text-align:right">Prazo (d.u.)</th>
+                    <th class="sortable" data-scol="on_time" data-stype="num" style="text-align:right">Em dia</th>
+                    <th class="sortable" data-scol="delayed" data-stype="num" style="text-align:right">Com atraso</th>
+                    <th class="sortable" data-scol="pending" data-stype="num" style="text-align:right">A fazer</th>
+                    <th class="sortable" data-scol="delay_rate_pct" data-stype="num" style="text-align:right">% Atraso</th>
+                    <th class="sortable" data-scol="avg_delay_days" data-stype="num" style="text-align:right">Média Atraso</th>
+                    <th class="sortable" data-scol="bottleneck_score" data-stype="num" style="text-align:right">Índice Gargalo</th>
                   </tr>
                 </thead>
                 <tbody id="stageMatrixTbody"></tbody>
@@ -377,15 +377,15 @@
                 </div>
               </div>
               <div class="table-wrap" style="max-height:280px;">
-                <table>
+                <table id="failDemandanteTable">
                   <thead>
                     <tr>
-                      <th>Demandante</th>
-                      <th style="text-align:right">Total</th>
-                      <th style="text-align:right">Inter./Frust.</th>
-                      <th style="text-align:right">Suspensas</th>
-                      <th style="text-align:right">% Insucesso</th>
-                      <th style="text-align:right">Valor Impactado</th>
+                      <th class="sortable" data-scol="name">Demandante</th>
+                      <th class="sortable" data-scol="total" data-stype="num" style="text-align:right">Total</th>
+                      <th class="sortable" data-scol="failed" data-stype="num" style="text-align:right">Inter./Frust.</th>
+                      <th class="sortable" data-scol="suspended" data-stype="num" style="text-align:right">Suspensas</th>
+                      <th class="sortable" data-scol="unsuccessful_rate_pct" data-stype="num" style="text-align:right">% Insucesso</th>
+                      <th class="sortable" data-scol="value_impacted" data-stype="num" style="text-align:right">Valor Impactado</th>
                     </tr>
                   </thead>
                   <tbody id="failDemandanteTbody"></tbody>
@@ -401,15 +401,15 @@
                 </div>
               </div>
               <div class="table-wrap" style="max-height:280px;">
-                <table>
+                <table id="failModalidadeTable">
                   <thead>
                     <tr>
-                      <th>Modalidade</th>
-                      <th style="text-align:right">Total</th>
-                      <th style="text-align:right">Inter./Frust.</th>
-                      <th style="text-align:right">Suspensas</th>
-                      <th style="text-align:right">% Insucesso</th>
-                      <th style="text-align:right">Valor Impactado</th>
+                      <th class="sortable" data-scol="name">Modalidade</th>
+                      <th class="sortable" data-scol="total" data-stype="num" style="text-align:right">Total</th>
+                      <th class="sortable" data-scol="failed" data-stype="num" style="text-align:right">Inter./Frust.</th>
+                      <th class="sortable" data-scol="suspended" data-stype="num" style="text-align:right">Suspensas</th>
+                      <th class="sortable" data-scol="unsuccessful_rate_pct" data-stype="num" style="text-align:right">% Insucesso</th>
+                      <th class="sortable" data-scol="value_impacted" data-stype="num" style="text-align:right">Valor Impactado</th>
                     </tr>
                   </thead>
                   <tbody id="failModalidadeTbody"></tbody>
@@ -426,17 +426,17 @@
               </div>
             </div>
             <div class="table-wrap" style="max-height:420px;">
-              <table>
+              <table id="failItemsTable">
                 <thead>
                   <tr>
-                    <th>Plano</th>
-                    <th>Demandante</th>
-                    <th>Protocolo SEI</th>
-                    <th>Objeto</th>
-                    <th>Status</th>
-                    <th>Causa-Raiz Identificada</th>
-                    <th style="text-align:right">Etapas Feitas</th>
-                    <th style="text-align:right">Valor Anual</th>
+                    <th class="sortable" data-scol="plan">Plano</th>
+                    <th class="sortable" data-scol="demandante">Demandante</th>
+                    <th class="sortable" data-scol="sei">Protocolo SEI</th>
+                    <th class="sortable" data-scol="titulo">Objeto</th>
+                    <th class="sortable" data-scol="status">Status</th>
+                    <th class="sortable" data-scol="classified_reason">Causa-Raiz Identificada</th>
+                    <th class="sortable" data-scol="deliveries_done" data-stype="num" style="text-align:right">Etapas Feitas</th>
+                    <th class="sortable" data-scol="valor_anual" data-stype="num" style="text-align:right">Valor Anual</th>
                   </tr>
                 </thead>
                 <tbody id="failItemsTbody"></tbody>
@@ -463,18 +463,18 @@
               </div>
             </div>
             <div class="table-wrap" style="max-height:64vh;">
-              <table>
+              <table id="criticalTable">
                 <thead>
                   <tr>
-                    <th>Plano</th>
-                    <th>Demandante</th>
-                    <th>Protocolo SEI</th>
-                    <th>Objeto</th>
-                    <th>Risco</th>
-                    <th>Status / Prazo</th>
-                    <th>Parado em / Responsável</th>
+                    <th class="sortable" data-csort="plan">Plano</th>
+                    <th class="sortable" data-csort="demandante">Demandante</th>
+                    <th class="sortable" data-csort="sei">Protocolo SEI</th>
+                    <th class="sortable" data-csort="titulo">Objeto</th>
+                    <th class="sortable" data-csort="nivel_risco">Risco</th>
+                    <th class="sortable" data-csort="status">Status / Prazo</th>
+                    <th class="sortable" data-csort="proxima_entrega">Parado em / Responsável</th>
                     <th>Resumo SEI (Observações)</th>
-                    <th style="text-align:right">Valor Anual</th>
+                    <th class="sortable" data-csort="valor_anual" style="text-align:right">Valor Anual</th>
                   </tr>
                 </thead>
                 <tbody id="criticalTbody"></tbody>
@@ -549,19 +549,19 @@
             <div class="kpi-grid" id="docKpis" style="margin-top:8px;"></div>
 
             <div class="table-wrap" style="max-height:460px;">
-              <table>
+              <table id="docStepsTable">
                 <thead>
                   <tr>
-                    <th>Seq.</th>
-                    <th>Cód.</th>
-                    <th>Documento / Artefato Necessário</th>
-                    <th>Macro-Fase</th>
-                    <th>Responsável</th>
-                    <th style="text-align:right">Prazo Padrão</th>
-                    <th style="text-align:right">Acumulado</th>
-                    <th style="text-align:right">Taxa Atraso Hist.</th>
-                    <th style="text-align:right">Prazo Realista</th>
-                    <th>Risco Hist.</th>
+                    <th class="sortable" data-scol="sequence" data-stype="num">Seq.</th>
+                    <th class="sortable" data-scol="code">Cód.</th>
+                    <th class="sortable" data-scol="artifact">Documento / Artefato Necessário</th>
+                    <th class="sortable" data-scol="macro_phase">Macro-Fase</th>
+                    <th class="sortable" data-scol="responsible">Responsável</th>
+                    <th class="sortable" data-scol="standard_days" data-stype="num" style="text-align:right">Prazo Padrão</th>
+                    <th class="sortable" data-scol="cumulative_days" data-stype="num" style="text-align:right">Acumulado</th>
+                    <th class="sortable" data-scol="hist_delay_rate_pct" data-stype="num" style="text-align:right">Taxa Atraso Hist.</th>
+                    <th class="sortable" data-scol="realistic_days" data-stype="num" style="text-align:right">Prazo Realista</th>
+                    <th class="sortable" data-scol="risk_level" data-stype="risk">Risco Hist.</th>
                   </tr>
                 </thead>
                 <tbody id="docStepsTbody"></tbody>
@@ -592,17 +592,17 @@
             </div>
             <div id="simSummary" class="kpi-grid"></div>
             <div class="table-wrap" style="max-height:380px;">
-              <table>
+              <table id="simTable">
                 <thead>
                   <tr>
-                    <th>Seq.</th>
-                    <th>Documento / Entrega</th>
-                    <th>Responsável</th>
-                    <th style="text-align:right">Dias Padrão</th>
-                    <th style="text-align:right">Dias Realista</th>
-                    <th>Data Normativa</th>
-                    <th>Data Realista (c/ margem)</th>
-                    <th>Alerta</th>
+                    <th class="sortable" data-scol="sequence" data-stype="num">Seq.</th>
+                    <th class="sortable" data-scol="artifact">Documento / Entrega</th>
+                    <th class="sortable" data-scol="responsible">Responsável</th>
+                    <th class="sortable" data-scol="standard_days" data-stype="num" style="text-align:right">Dias Padrão</th>
+                    <th class="sortable" data-scol="realistic_days" data-stype="num" style="text-align:right">Dias Realista</th>
+                    <th class="sortable" data-scol="normative_date">Data Normativa</th>
+                    <th class="sortable" data-scol="realistic_date">Data Realista (c/ margem)</th>
+                    <th class="sortable" data-scol="risk_level" data-stype="risk">Alerta</th>
                   </tr>
                 </thead>
                 <tbody id="simTbody"></tbody>

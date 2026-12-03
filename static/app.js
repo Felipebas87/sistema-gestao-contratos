@@ -19,6 +19,8 @@ const state = {
   ltGroup: "modalidade",   // 'modalidade' | 'categoria' | 'demandante'
   stageSort: "score",      // 'score' | 'sequence'
   criticalFilter: "all",   // 'all' | 'risk_critical' | 'delayed' | 'failed'
+  criticalSort: { by: null, dir: "asc" },
+  tableSorts: {},          // { [tableId]: { by, dir, type } }
   tableSort: { by: "prazo_conclusao", dir: "asc" },
   tablePage: 1,
   tablePageSize: 50,
@@ -35,6 +37,7 @@ const state = {
     failures: null,
     critical: null,
     docs: null,
+    sim: null,
     process: null,
     ai: null,
   },
@@ -120,6 +123,58 @@ async function apiPost(path, body) {
   });
   if (!res.ok) throw new Error(`Erro HTTP ${res.status}`);
   return res.json();
+}
+
+/* ---------- Generic Table Sorting Helpers ---------- */
+function updateSortHeaderIcons(tableId, activeCol, activeDir, attrName = "scol") {
+  $$(`#${tableId} thead th.sortable`).forEach((th) => {
+    const baseLabel = th.dataset.label || th.textContent.replace(/[▲▼]\s*$/, "").trim();
+    th.dataset.label = baseLabel;
+    if (th.dataset[attrName] === activeCol) {
+      th.textContent = `${baseLabel} ${activeDir === "asc" ? "▲" : "▼"}`;
+    } else {
+      th.textContent = baseLabel;
+    }
+  });
+}
+
+function sortTableRows(tableId, rows) {
+  const s = state.tableSorts[tableId];
+  updateSortHeaderIcons(tableId, s ? s.by : null, s ? s.dir : "asc", "scol");
+  if (!s || !s.by) return rows;
+  const col = s.by;
+  const mult = s.dir === "desc" ? -1 : 1;
+  const riskRank = { "Crítico": 0, "Atenção": 1, "Controlado": 2, "Alto": 1, "Moderado": 2, "Pequeno": 3, "Não classificado": 4 };
+
+  return [...rows].sort((a, b) => {
+    if (s.type === "risk") {
+      const ra = riskRank[a[col]] ?? 9;
+      const rb = riskRank[b[col]] ?? 9;
+      return (ra - rb) * mult;
+    }
+    if (s.type === "num") {
+      return ((Number(a[col]) || 0) - (Number(b[col]) || 0)) * mult;
+    }
+    const va = String(a[col] ?? "").toLowerCase();
+    const vb = String(b[col] ?? "").toLowerCase();
+    return va.localeCompare(vb, "pt-BR") * mult;
+  });
+}
+
+function bindGenericTableSort(tableId, renderFn) {
+  $$(`#${tableId} thead th.sortable`).forEach((th) => {
+    th.addEventListener("click", () => {
+      const col = th.dataset.scol;
+      const type = th.dataset.stype || "str";
+      const cur = state.tableSorts[tableId];
+      if (cur && cur.by === col) {
+        cur.dir = cur.dir === "asc" ? "desc" : "asc";
+      } else {
+        state.tableSorts[tableId] = { by: col, dir: type === "num" ? "desc" : "asc", type };
+      }
+      renderFn();
+    });
+  });
 }
 
 /* ---------- Chart Helpers ---------- */
@@ -519,6 +574,7 @@ async function loadContractsTable() {
     page_size: state.tablePageSize,
   });
   const data = await apiGet(`/api/contracts?${qs}`);
+  updateSortHeaderIcons("contractsTable", state.tableSort.by, state.tableSort.dir, "sort");
 
   const rowClass = (cump) => {
     const l = (cump || "").toLowerCase();
@@ -777,8 +833,14 @@ async function loadBottlenecks() {
 
   renderLeadTimeChart(bn);
 
-  // WIP Table
-  $("#wipTbody").innerHTML = bn.current_wip
+  renderWipTable(bn);
+  renderRespMatrix(bn);
+  renderStageMatrix(bn);
+}
+
+function renderWipTable(bn) {
+  const wipRows = sortTableRows("wipTable", bn.current_wip || []);
+  $("#wipTbody").innerHTML = wipRows
     .map(
       (w) => `
       <tr>
@@ -791,13 +853,15 @@ async function loadBottlenecks() {
     `
     )
     .join("") || "<tr><td colspan='5' style='text-align:center; padding:16px;'>Sem processos ativos pendentes.</td></tr>";
+}
 
-  // Heatmap Matrix by Responsible
-  const maxOnR = Math.max(...bn.by_responsible.map((r) => r.on_time), 1);
-  const maxDelR = Math.max(...bn.by_responsible.map((r) => r.delayed), 1);
-  const maxPenR = Math.max(...bn.by_responsible.map((r) => r.pending), 1);
+function renderRespMatrix(bn) {
+  const respRows = sortTableRows("respMatrixTable", bn.by_responsible || []);
+  const maxOnR = Math.max(...respRows.map((r) => r.on_time), 1);
+  const maxDelR = Math.max(...respRows.map((r) => r.delayed), 1);
+  const maxPenR = Math.max(...respRows.map((r) => r.pending), 1);
 
-  $("#respMatrixTbody").innerHTML = bn.by_responsible
+  $("#respMatrixTbody").innerHTML = respRows
     .map((r) => {
       const gAlpha = (0.1 + 0.55 * (r.on_time / maxOnR)).toFixed(2);
       const rAlpha = (0.08 + 0.6 * (r.delayed / maxDelR)).toFixed(2);
@@ -815,8 +879,6 @@ async function loadBottlenecks() {
       `;
     })
     .join("");
-
-  renderStageMatrix(bn);
 }
 
 function renderLeadTimeChart(bn) {
@@ -863,11 +925,16 @@ function renderLeadTimeChart(bn) {
 }
 
 function renderStageMatrix(bn) {
-  const rows = [...bn.by_stage];
-  if (state.stageSort === "score") {
-    rows.sort((a, b) => b.bottleneck_score - a.bottleneck_score || b.delayed - a.delayed);
+  let rows = [...bn.by_stage];
+  if (state.tableSorts["stageMatrixTable"] && state.tableSorts["stageMatrixTable"].by) {
+    rows = sortTableRows("stageMatrixTable", rows);
   } else {
-    rows.sort((a, b) => a.id - b.id);
+    updateSortHeaderIcons("stageMatrixTable", null, "asc", "scol");
+    if (state.stageSort === "score") {
+      rows.sort((a, b) => b.bottleneck_score - a.bottleneck_score || b.delayed - a.delayed);
+    } else {
+      rows.sort((a, b) => a.id - b.id);
+    }
   }
   const maxOn = Math.max(...rows.map((r) => r.on_time), 1);
   const maxDel = Math.max(...rows.map((r) => r.delayed), 1);
@@ -974,8 +1041,9 @@ function renderFailures(fl) {
     },
   });
 
-  const fillFailTable = (tbodyId, rows) => {
-    document.getElementById(tbodyId).innerHTML = rows
+  const fillFailTable = (tableId, tbodyId, rows) => {
+    const sorted = sortTableRows(tableId, rows || []);
+    document.getElementById(tbodyId).innerHTML = sorted
       .map(
         (r) => `
         <tr>
@@ -991,10 +1059,11 @@ function renderFailures(fl) {
       .join("") || "<tr><td colspan='6' style='text-align:center; padding:14px;'>Sem ocorrências.</td></tr>";
   };
 
-  fillFailTable("failDemandanteTbody", fl.by_demandante);
-  fillFailTable("failModalidadeTbody", fl.by_modalidade);
+  fillFailTable("failDemandanteTable", "failDemandanteTbody", fl.by_demandante);
+  fillFailTable("failModalidadeTable", "failModalidadeTbody", fl.by_modalidade);
 
-  $("#failItemsTbody").innerHTML = fl.items
+  const failItemsSorted = sortTableRows("failItemsTable", fl.items || []);
+  $("#failItemsTbody").innerHTML = failItemsSorted
     .map(
       (c) => `
       <tr class="clickable-row" onclick="openContractDrawer('${escapeHtml(c.uid)}')">
@@ -1041,7 +1110,7 @@ function renderCriticalProcesses(cr) {
     </div>
   `;
 
-  let rows = cr.items || [];
+  let rows = [...(cr.items || [])];
   if (state.criticalFilter === "risk_critical") {
     rows = rows.filter((c) => c.nivel_risco === "Crítico");
   } else if (state.criticalFilter === "delayed") {
@@ -1049,6 +1118,35 @@ function renderCriticalProcesses(cr) {
   } else if (state.criticalFilter === "failed") {
     rows = rows.filter((c) => ["Interrompida", "Frustrada", "Deserta", "Suspensa"].includes(c.status));
   }
+
+  if (state.criticalSort.by) {
+    const col = state.criticalSort.by;
+    const mult = state.criticalSort.dir === "desc" ? -1 : 1;
+    const riskRank = { "Crítico": 0, "Alto": 1, "Moderado": 2, "Pequeno": 3, "Não classificado": 4 };
+    rows.sort((a, b) => {
+      if (col === "nivel_risco") {
+        const ra = riskRank[a.nivel_risco] ?? 9;
+        const rb = riskRank[b.nivel_risco] ?? 9;
+        return (ra - rb) * mult;
+      }
+      if (col === "valor_anual") {
+        return ((Number(a.valor_anual) || 0) - (Number(b.valor_anual) || 0)) * mult;
+      }
+      const va = String(a[col] || "").toLowerCase();
+      const vb = String(b[col] || "").toLowerCase();
+      return va.localeCompare(vb, "pt-BR") * mult;
+    });
+  }
+
+  $$("#criticalTable thead th.sortable").forEach((th) => {
+    const baseLabel = th.dataset.label || th.textContent.replace(/[▲▼]\s*$/, "").trim();
+    th.dataset.label = baseLabel;
+    if (th.dataset.csort === state.criticalSort.by) {
+      th.textContent = `${baseLabel} ${state.criticalSort.dir === "asc" ? "▲" : "▼"}`;
+    } else {
+      th.textContent = baseLabel;
+    }
+  });
 
   $("#criticalTbody").innerHTML = rows
     .map((c) => {
@@ -1579,7 +1677,14 @@ async function loadDocumentation() {
     </div>
   `;
 
-  $("#docStepsTbody").innerHTML = doc.steps
+  renderDocStepsTable(doc);
+
+  await runSimulator();
+}
+
+function renderDocStepsTable(doc) {
+  const docRows = sortTableRows("docStepsTable", (doc && doc.steps) || []);
+  $("#docStepsTbody").innerHTML = docRows
     .map((st) => {
       const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
       return `
@@ -1598,8 +1703,6 @@ async function loadDocumentation() {
       `;
     })
     .join("");
-
-  await runSimulator();
 }
 
 async function runSimulator() {
@@ -1611,6 +1714,7 @@ async function runSimulator() {
     mode: $("#simMode").value,
   });
   if (res.error) return;
+  state.cache.sim = res;
 
   const sm = res.summary;
   if (sm.mode === "backward") {
@@ -1651,7 +1755,12 @@ async function runSimulator() {
     `;
   }
 
-  $("#simTbody").innerHTML = res.schedule
+  renderSimTable(res);
+}
+
+function renderSimTable(res) {
+  const simRows = sortTableRows("simTable", (res && res.schedule) || []);
+  $("#simTbody").innerHTML = simRows
     .map((r) => {
       const rCls = r.risk_level === "Crítico" ? "badge-danger" : r.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
       return `
@@ -2058,9 +2167,20 @@ function wireEvents() {
       $$("#stageSortToggle button").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.stageSort = btn.dataset.sort;
+      delete state.tableSorts["stageMatrixTable"];
       if (state.cache.bottlenecks) renderStageMatrix(state.cache.bottlenecks);
     });
   });
+
+  // Generic sortable headers across all tables (Prazos & Gargalos, Mal Sucedidas, Documentação & Simulador)
+  bindGenericTableSort("wipTable", () => state.cache.bottlenecks && renderWipTable(state.cache.bottlenecks));
+  bindGenericTableSort("respMatrixTable", () => state.cache.bottlenecks && renderRespMatrix(state.cache.bottlenecks));
+  bindGenericTableSort("stageMatrixTable", () => state.cache.bottlenecks && renderStageMatrix(state.cache.bottlenecks));
+  bindGenericTableSort("failDemandanteTable", () => state.cache.failures && renderFailures(state.cache.failures));
+  bindGenericTableSort("failModalidadeTable", () => state.cache.failures && renderFailures(state.cache.failures));
+  bindGenericTableSort("failItemsTable", () => state.cache.failures && renderFailures(state.cache.failures));
+  bindGenericTableSort("docStepsTable", () => state.cache.docs && renderDocStepsTable(state.cache.docs));
+  bindGenericTableSort("simTable", () => state.cache.sim && renderSimTable(state.cache.sim));
 
   // Critical processes sub-filter toggle
   $$("#criticalFilterToggle button").forEach((btn) => {
@@ -2068,6 +2188,20 @@ function wireEvents() {
       $$("#criticalFilterToggle button").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.criticalFilter = btn.dataset.cfilter;
+      if (state.cache.critical) renderCriticalProcesses(state.cache.critical);
+    });
+  });
+
+  // Critical processes sortable headers
+  $$("#criticalTable thead th.sortable").forEach((th) => {
+    th.addEventListener("click", () => {
+      const col = th.dataset.csort;
+      if (state.criticalSort.by === col) {
+        state.criticalSort.dir = state.criticalSort.dir === "asc" ? "desc" : "asc";
+      } else {
+        state.criticalSort.by = col;
+        state.criticalSort.dir = col === "valor_anual" ? "desc" : "asc";
+      }
       if (state.cache.critical) renderCriticalProcesses(state.cache.critical);
     });
   });
