@@ -18,9 +18,11 @@ const state = {
   overviewMetric: "count", // 'count' | 'value'
   ltGroup: "modalidade",   // 'modalidade' | 'categoria' | 'demandante'
   stageSort: "score",      // 'score' | 'sequence'
-  criticalFilter: "all",   // 'all' | 'risk_critical' | 'delayed' | 'failed'
-  criticalSort: { by: null, dir: "asc" },
-  tableSorts: {},          // { [tableId]: { by, dir, type } }
+  criticalFilter: "all",   // 'all' | 'risk_critical' | 'overdue_final' | 'stage_delayed' | 'failed'
+  criticalIncludeCompleted: false,
+  criticalUnitFilter: null, // { field: 'demandante' | 'responsavel_atual', value: string }
+  lastCriticalDisplayedRows: [],
+  tableSorts: {},          // { [tableId]: Array<{ by, dir, type }> }
   tableSort: { by: "prazo_conclusao", dir: "asc" },
   tablePage: 1,
   tablePageSize: 50,
@@ -125,13 +127,17 @@ async function apiPost(path, body) {
   return res.json();
 }
 
-/* ---------- Generic Table Sorting Helpers ---------- */
-function updateSortHeaderIcons(tableId, activeCol, activeDir, attrName = "scol") {
+/* ---------- Generic Table Sorting Helpers (3-state + Shift+Click Multi-Sort) ---------- */
+function updateSortHeaderIcons(tableId, criteriaList, attrName = "scol") {
+  const list = Array.isArray(criteriaList) ? criteriaList : (criteriaList ? [{ by: criteriaList, dir: arguments[2] }] : []);
   $$(`#${tableId} thead th.sortable`).forEach((th) => {
-    const baseLabel = th.dataset.label || th.textContent.replace(/[▲▼]\s*$/, "").trim();
+    const baseLabel = th.dataset.label || th.textContent.replace(/\s*[▲▼]\d*$/, "").trim();
     th.dataset.label = baseLabel;
-    if (th.dataset[attrName] === activeCol) {
-      th.textContent = `${baseLabel} ${activeDir === "asc" ? "▲" : "▼"}`;
+    const idx = list.findIndex((c) => c.by === th.dataset[attrName]);
+    if (idx !== -1) {
+      const arrow = list[idx].dir === "asc" ? "▲" : "▼";
+      const orderNum = list.length > 1 ? String(idx + 1) : "";
+      th.textContent = `${baseLabel} ${arrow}${orderNum}`;
     } else {
       th.textContent = baseLabel;
     }
@@ -139,39 +145,61 @@ function updateSortHeaderIcons(tableId, activeCol, activeDir, attrName = "scol")
 }
 
 function sortTableRows(tableId, rows) {
-  const s = state.tableSorts[tableId];
-  updateSortHeaderIcons(tableId, s ? s.by : null, s ? s.dir : "asc", "scol");
-  if (!s || !s.by) return rows;
-  const col = s.by;
-  const mult = s.dir === "desc" ? -1 : 1;
+  const criteria = state.tableSorts[tableId] || [];
+  updateSortHeaderIcons(tableId, criteria, "scol");
+  if (!criteria.length) return rows;
+
   const riskRank = { "Crítico": 0, "Atenção": 1, "Controlado": 2, "Alto": 1, "Moderado": 2, "Pequeno": 3, "Não classificado": 4 };
 
   return [...rows].sort((a, b) => {
-    if (s.type === "risk") {
-      const ra = riskRank[a[col]] ?? 9;
-      const rb = riskRank[b[col]] ?? 9;
-      return (ra - rb) * mult;
+    for (const c of criteria) {
+      const col = c.by;
+      const mult = c.dir === "desc" ? -1 : 1;
+      let cmp = 0;
+      if (c.type === "risk") {
+        const ra = riskRank[a[col]] ?? 9;
+        const rb = riskRank[b[col]] ?? 9;
+        cmp = ra - rb;
+      } else if (c.type === "num") {
+        cmp = (Number(a[col]) || 0) - (Number(b[col]) || 0);
+      } else {
+        const va = String(a[col] ?? "").toLowerCase();
+        const vb = String(b[col] ?? "").toLowerCase();
+        cmp = va.localeCompare(vb, "pt-BR");
+      }
+      if (cmp !== 0) return cmp * mult;
     }
-    if (s.type === "num") {
-      return ((Number(a[col]) || 0) - (Number(b[col]) || 0)) * mult;
-    }
-    const va = String(a[col] ?? "").toLowerCase();
-    const vb = String(b[col] ?? "").toLowerCase();
-    return va.localeCompare(vb, "pt-BR") * mult;
+    return 0;
   });
 }
 
 function bindGenericTableSort(tableId, renderFn) {
   $$(`#${tableId} thead th.sortable`).forEach((th) => {
-    th.addEventListener("click", () => {
+    th.addEventListener("click", (e) => {
       const col = th.dataset.scol;
       const type = th.dataset.stype || "str";
-      const cur = state.tableSorts[tableId];
-      if (cur && cur.by === col) {
-        cur.dir = cur.dir === "asc" ? "desc" : "asc";
+      let list = [...(state.tableSorts[tableId] || [])];
+      const idx = list.findIndex((c) => c.by === col);
+
+      if (e.shiftKey) {
+        if (idx !== -1) {
+          if (list[idx].dir === "asc") list[idx] = { ...list[idx], dir: "desc" };
+          else list.splice(idx, 1);
+        } else {
+          list.push({ by: col, dir: type === "num" ? "desc" : "asc", type });
+        }
       } else {
-        state.tableSorts[tableId] = { by: col, dir: type === "num" ? "desc" : "asc", type };
+        if (idx !== -1 && list.length === 1) {
+          const curDir = list[0].dir;
+          const firstDir = type === "num" ? "desc" : "asc";
+          const secondDir = firstDir === "asc" ? "desc" : "asc";
+          if (curDir === firstDir) list = [{ by: col, dir: secondDir, type }];
+          else list = []; // 3º clique remove a ordenação e volta ao padrão
+        } else {
+          list = [{ by: col, dir: type === "num" ? "desc" : "asc", type }];
+        }
       }
+      state.tableSorts[tableId] = list;
       renderFn();
     });
   });
@@ -222,12 +250,15 @@ async function loadMeta(preserveFilters = false) {
   state.filters.deadline_ym = $("#fDeadline").value;
   state.filters.risco = $("#fRisco").value;
 
-  // Sidebar datasets summary
+  // Sidebar datasets summary (estilo limpo original com rótulo + renomear discreto)
   $("#sidebarDatasets").innerHTML = meta.meta.plans
     .map(
       (p) => `
-      <div class="dataset-pill">
-        <span><strong>${escapeHtml(p.name)}</strong><br><small style="color:#94c5c0">Atual. ${fmtDateBR(p.last_updated)}</small></span>
+      <div class="dataset-pill" title="Documento: ${escapeHtml(p.source_file)}">
+        <span>
+          <strong>${escapeHtml(p.name)}</strong><button type="button" onclick="promptRenamePlan('${escapeHtml(p.source_file).replace(/'/g, "\\'")}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')" title="Renomear rótulo" style="background:none; border:none; color:#94c5c0; opacity:0.65; cursor:pointer; font-size:10.5px; margin-left:4px; padding:0;">✎</button><br>
+          <small style="color:#94c5c0">Atual. ${fmtDateBR(p.last_updated)}</small>
+        </span>
         <span style="font-weight:700; color:#5eead4">${fmtInt(p.count)}</span>
       </div>`
     )
@@ -276,6 +307,48 @@ function renderActiveFilterChips() {
   $("#activeFilterChips").innerHTML = chips.join("");
 }
 
+let _renameTarget = { sourceFile: "", currentLabel: "" };
+
+window.promptRenamePlan = function (sourceFile, currentLabel) {
+  _renameTarget = { sourceFile, currentLabel };
+  $("#renameSourceFileText").textContent = sourceFile;
+  $("#renameLabelInput").value = currentLabel;
+  $("#renameStatusMsg").innerHTML = "";
+  $("#btnConfirmRename").disabled = false;
+  $("#renameModalBackdrop").classList.add("open");
+  setTimeout(() => {
+    const inp = $("#renameLabelInput");
+    inp.focus();
+    inp.select();
+  }, 40);
+};
+
+async function submitRenamePlan() {
+  const next = ($("#renameLabelInput").value || "").trim();
+  if (!next) {
+    $("#renameStatusMsg").innerHTML = `<span style="color:#dc2626">Informe um rótulo válido.</span>`;
+    return;
+  }
+  if (next === _renameTarget.currentLabel) {
+    $("#renameModalBackdrop").classList.remove("open");
+    return;
+  }
+  $("#btnConfirmRename").disabled = true;
+  $("#renameStatusMsg").innerHTML = `<span style="color:#0f766e">Salvando novo rótulo...</span>`;
+  try {
+    const res = await apiPost("/api/plans/rename", { source_file: _renameTarget.sourceFile, new_label: next });
+    if (state.filters.plan === _renameTarget.currentLabel) {
+      state.filters.plan = res.plan || next;
+    }
+    $("#renameModalBackdrop").classList.remove("open");
+    await loadMeta(true);
+    await refreshAllViews();
+  } catch (err) {
+    $("#renameStatusMsg").innerHTML = `<span style="color:#dc2626">${escapeHtml(err.message)}</span>`;
+    $("#btnConfirmRename").disabled = false;
+  }
+}
+
 window.clearSingleFilter = async function (key) {
   state.filters[key] = key === "search" ? "" : "Todos";
   const mapEl = {
@@ -310,10 +383,11 @@ async function refreshAllViews() {
   try {
     const qs = buildQueryParams();
     // Always fetch overview for badges + header count
+    const critQs = buildQueryParams({ include_completed: state.criticalIncludeCompleted ? "true" : "false" });
     const [ov, fl, cr] = await Promise.all([
       apiGet(`/api/overview?${qs}`),
       apiGet(`/api/failures?${qs}`),
-      apiGet(`/api/critical-processes?${qs}`),
+      apiGet(`/api/critical-processes?${critQs}`),
     ]);
     state.cache.overview = ov;
     state.cache.failures = fl;
@@ -574,7 +648,7 @@ async function loadContractsTable() {
     page_size: state.tablePageSize,
   });
   const data = await apiGet(`/api/contracts?${qs}`);
-  updateSortHeaderIcons("contractsTable", state.tableSort.by, state.tableSort.dir, "sort");
+  updateSortHeaderIcons("contractsTable", [{ by: state.tableSort.by, dir: state.tableSort.dir }], "sort");
 
   const rowClass = (cump) => {
     const l = (cump || "").toLowerCase();
@@ -672,6 +746,9 @@ window.openContractDrawer = async function (uid) {
           <div style="font-size:12px; color:var(--text-muted); margin-top:3px;">
             SEI: <strong>${escapeHtml(c.sei)}</strong> · Código: ${escapeHtml(c.code)} · ${escapeHtml(c.demandante_full)}
           </div>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-primary" style="padding:5px 10px; font-size:11.5px;" onclick="openProcessInBpmn('${escapeHtml(c.sei).replace(/'/g, "\\'")}')">🗺 Ver este processo no Mapeamento BPMN</button>
+          </div>
         </div>
         <button class="drawer-close" onclick="closeContractDrawer()">×</button>
       </div>
@@ -720,6 +797,14 @@ window.openContractDrawer = async function (uid) {
 
 window.closeContractDrawer = function () {
   $("#detailDrawerBackdrop").classList.remove("open");
+};
+
+window.openProcessInBpmn = async function (sei) {
+  closeContractDrawer();
+  state.filters.search = sei;
+  $("#fSearch").value = sei;
+  document.querySelector('#mainTabs .nav-tab[data-tab="process"]').click();
+  await refreshAllViews();
 };
 
 /* ============================================================================
@@ -1082,115 +1167,194 @@ function renderFailures(fl) {
 }
 
 /* ============================================================================
-   TAB 4B: PROCESSOS CRÍTICOS PRIORITÁRIOS (AMOSTRA SEI)
+   TAB 4B: PROCESSOS CRÍTICOS PRIORITÁRIOS (DEDUPLICADOS + ÍNDICE 0-100)
    ============================================================================ */
+window.toggleCriticalUnitFilter = function (field, value) {
+  if (state.criticalUnitFilter && state.criticalUnitFilter.field === field && state.criticalUnitFilter.value === value) {
+    state.criticalUnitFilter = null;
+  } else {
+    state.criticalUnitFilter = { field, value };
+  }
+  if (state.cache.critical) renderCriticalProcesses(state.cache.critical);
+};
+
+function renderCriticalUnitMatrices(cr) {
+  const renderMatrix = (tableId, tbodyId, rows, field) => {
+    const sorted = sortTableRows(tableId, rows || []);
+    document.getElementById(tbodyId).innerHTML = sorted
+      .map((r) => {
+        const isActive = state.criticalUnitFilter && state.criticalUnitFilter.field === field && state.criticalUnitFilter.value === r.name;
+        return `
+          <tr class="clickable-row" style="${isActive ? "background:#ccfbf1; font-weight:700;" : ""}"
+              onclick="toggleCriticalUnitFilter('${field}', '${escapeHtml(r.name).replace(/'/g, "\\'")}')">
+            <td><strong>${escapeHtml(r.name)}</strong></td>
+            <td style="text-align:right; font-weight:700;">${fmtInt(r.count)}</td>
+            <td style="text-align:right; color:#dc2626; font-weight:700;">${fmtInt(r.overdue_final_count)}</td>
+            <td style="text-align:right;">${r.avg_delay_days} d</td>
+            <td style="text-align:right; white-space:nowrap;">${fmtBRLShort(r.value)}</td>
+          </tr>
+        `;
+      })
+      .join("") || "<tr><td colspan='5' style='text-align:center; padding:12px;'>Sem registros.</td></tr>";
+  };
+  renderMatrix("critDemandanteTable", "critDemandanteTbody", cr.by_demandante, "demandante");
+  renderMatrix("critRespTable", "critRespTbody", cr.by_responsavel, "responsavel_atual");
+}
+
 function renderCriticalProcesses(cr) {
   if (!cr) return;
   const s = cr.summary;
   $("#criticalKpis").innerHTML = `
     <div class="kpi-card hero">
-      <div class="kpi-label">Processos Críticos Prioritários</div>
+      <div class="kpi-label">Processos Críticos Únicos</div>
       <div class="kpi-value">${fmtInt(s.total_critical)}</div>
-      <div class="kpi-sub">Valor Anual Envolvido: <strong>${fmtBRLShort(s.total_value)}</strong></div>
+      <div class="kpi-sub">Valor: <strong>${fmtBRLShort(s.total_value)}</strong>${s.duplicates_removed ? ` · ${s.duplicates_removed} duplicados SEI unificados` : ""}</div>
     </div>
     <div class="kpi-card accent-danger">
-      <div class="kpi-label">Classificação Risco Crítico</div>
-      <div class="kpi-value" style="color:var(--danger-bar)">${fmtInt(s.risk_critical_count)}</div>
-      <div class="kpi-sub">Prioridade máxima de intervenção</div>
+      <div class="kpi-label">Prazo Final Vencido</div>
+      <div class="kpi-value" style="color:var(--danger-bar)">${fmtInt(s.overdue_final_count)}</div>
+      <div class="kpi-sub">Data de conclusão já expirada</div>
     </div>
     <div class="kpi-card accent-warn">
-      <div class="kpi-label">Com Prazo Atrasado</div>
-      <div class="kpi-value" style="color:var(--warn-text)">${fmtInt(s.delayed_count)}</div>
-      <div class="kpi-sub">Ultrapassaram o cronograma planejado</div>
+      <div class="kpi-label">Etapa Atrasada (no ciclo)</div>
+      <div class="kpi-value" style="color:var(--warn-text)">${fmtInt(s.stage_delayed_count)}</div>
+      <div class="kpi-sub">Entrega intermediária vencida</div>
     </div>
     <div class="kpi-card accent-blue">
-      <div class="kpi-label">Interrompidos / Frustr. / Susp.</div>
+      <div class="kpi-label">Interr. / Frustr. / Deserta / Susp.</div>
       <div class="kpi-value">${fmtInt(s.failed_suspended_count)}</div>
-      <div class="kpi-sub">Com paralisação ou impedimento formal</div>
+      <div class="kpi-sub">Risco Crítico: ${fmtInt(s.risk_critical_count)} · Índice méd.: <strong>${s.avg_score}</strong></div>
     </div>
   `;
+
+  renderCriticalUnitMatrices(cr);
+
+  // Chip de filtro de unidade selecionada nas matrizes
+  const unitChip = $("#criticalUnitChip");
+  if (state.criticalUnitFilter) {
+    const lbl = state.criticalUnitFilter.field === "demandante" ? "Demandante" : "Responsável";
+    unitChip.style.display = "block";
+    unitChip.innerHTML = `
+      <span class="filter-chip">
+        ${lbl}: ${escapeHtml(state.criticalUnitFilter.value)}
+        <button onclick="toggleCriticalUnitFilter('${state.criticalUnitFilter.field}', '${escapeHtml(state.criticalUnitFilter.value).replace(/'/g, "\\'")}')">×</button>
+      </span>
+    `;
+  } else {
+    unitChip.style.display = "none";
+    unitChip.innerHTML = "";
+  }
 
   let rows = [...(cr.items || [])];
   if (state.criticalFilter === "risk_critical") {
     rows = rows.filter((c) => c.nivel_risco === "Crítico");
-  } else if (state.criticalFilter === "delayed") {
-    rows = rows.filter((c) => c.cumprimento === "Atrasada");
+  } else if (state.criticalFilter === "overdue_final") {
+    rows = rows.filter((c) => c.delay_type === "Prazo Final Vencido");
+  } else if (state.criticalFilter === "stage_delayed") {
+    rows = rows.filter((c) => c.delay_type === "Etapa Atrasada");
   } else if (state.criticalFilter === "failed") {
     rows = rows.filter((c) => ["Interrompida", "Frustrada", "Deserta", "Suspensa"].includes(c.status));
   }
 
-  if (state.criticalSort.by) {
-    const col = state.criticalSort.by;
-    const mult = state.criticalSort.dir === "desc" ? -1 : 1;
-    const riskRank = { "Crítico": 0, "Alto": 1, "Moderado": 2, "Pequeno": 3, "Não classificado": 4 };
-    rows.sort((a, b) => {
-      if (col === "nivel_risco") {
-        const ra = riskRank[a.nivel_risco] ?? 9;
-        const rb = riskRank[b.nivel_risco] ?? 9;
-        return (ra - rb) * mult;
-      }
-      if (col === "valor_anual") {
-        return ((Number(a.valor_anual) || 0) - (Number(b.valor_anual) || 0)) * mult;
-      }
-      const va = String(a[col] || "").toLowerCase();
-      const vb = String(b[col] || "").toLowerCase();
-      return va.localeCompare(vb, "pt-BR") * mult;
-    });
+  if (state.criticalUnitFilter) {
+    rows = rows.filter((c) => (c[state.criticalUnitFilter.field] || "Não definido") === state.criticalUnitFilter.value);
   }
 
-  $$("#criticalTable thead th.sortable").forEach((th) => {
-    const baseLabel = th.dataset.label || th.textContent.replace(/[▲▼]\s*$/, "").trim();
-    th.dataset.label = baseLabel;
-    if (th.dataset.csort === state.criticalSort.by) {
-      th.textContent = `${baseLabel} ${state.criticalSort.dir === "asc" ? "▲" : "▼"}`;
-    } else {
-      th.textContent = baseLabel;
-    }
-  });
+  rows = sortTableRows("criticalTable", rows);
+  state.lastCriticalDisplayedRows = rows;
 
   $("#criticalTbody").innerHTML = rows
     .map((c) => {
       const rCls = c.nivel_risco === "Crítico" ? "badge-danger" : c.nivel_risco === "Alto" ? "badge-warn" : "badge-muted";
-      const obsShort = c.observacoes ? (c.observacoes.length > 160 ? c.observacoes.slice(0, 160) + "..." : c.observacoes) : "-";
+      const scoreCls = c.criticality_score >= 70 ? "badge-danger" : c.criticality_score >= 45 ? "badge-warn" : "badge-teal";
+      const dTypeCls = c.delay_type === "Prazo Final Vencido" ? "#dc2626" : c.delay_type === "Etapa Atrasada" ? "#b45309" : "#64748b";
+      const objFull = c.objeto || c.titulo || "";
+      const objShort = objFull.length > 95 ? objFull.slice(0, 95) + "…" : objFull;
+      const obsShort = c.observacoes ? (c.observacoes.length > 140 ? c.observacoes.slice(0, 140) + "…" : c.observacoes) : "-";
+      const planText = c.is_multiplan ? c.plans_shared.join(" + ") : c.plan;
       return `
         <tr class="clickable-row" onclick="openContractDrawer('${escapeHtml(c.uid)}')">
-          <td><span class="badge badge-teal">${escapeHtml(c.plan)}</span></td>
+          <td style="text-align:center"><span class="badge ${scoreCls}" style="font-size:12px;">${c.criticality_score}</span></td>
+          <td><span class="badge badge-teal">${escapeHtml(planText)}</span></td>
           <td><strong>${escapeHtml(c.demandante)}</strong></td>
           <td style="font-family:monospace; font-size:12px; white-space:nowrap;">${escapeHtml(c.sei)}</td>
-          <td style="max-width:250px;" title="${escapeHtml(c.titulo)}"><strong>${escapeHtml(c.titulo)}</strong><br><small style="color:#64748b">${escapeHtml(c.modalidade)}</small></td>
+          <td style="max-width:250px;" title="${escapeHtml(objFull)}"><strong>${escapeHtml(objShort)}</strong><br><small style="color:#64748b">${escapeHtml(c.modalidade)}</small></td>
           <td><span class="badge ${rCls}">${escapeHtml(c.nivel_risco)}</span></td>
+          <td style="text-align:right; white-space:nowrap; font-weight:700; color:${dTypeCls};">${c.delay_days > 0 ? fmtInt(c.delay_days) + " d" : "-"}</td>
           <td>
             <span class="badge ${statusBadgeClass(c.status)}">${escapeHtml(c.status)}</span><br>
-            <small style="color:${c.cumprimento === "Atrasada" ? "#dc2626" : "#475569"}; font-weight:600;">${escapeHtml(c.cumprimento)}</small>
+            <small style="color:${dTypeCls}; font-weight:700;">${escapeHtml(c.delay_type)}</small>
           </td>
-          <td style="max-width:190px;"><strong>${escapeHtml(c.proxima_entrega)}</strong><br><small style="color:#64748b">${escapeHtml(c.responsavel_atual)}</small></td>
-          <td style="max-width:280px; font-size:11.8px; color:#475569;">${escapeHtml(obsShort)}</td>
+          <td style="max-width:185px;"><strong>${escapeHtml(c.proxima_entrega)}</strong><br><small style="color:#64748b">${escapeHtml(c.responsavel_atual)}</small></td>
+          <td style="max-width:250px; font-size:11.6px; color:#475569;" title="${escapeHtml(c.observacoes)}">${escapeHtml(obsShort)}</td>
           <td style="text-align:right; white-space:nowrap; font-weight:700; color:#dc2626;">${c.valor_anual ? fmtBRL(c.valor_anual) : "-"}</td>
         </tr>
       `;
     })
-    .join("") || "<tr><td colspan='9' style='text-align:center; padding:22px;'>Nenhum processo crítico encontrado para este filtro.</td></tr>";
+    .join("") || "<tr><td colspan='11' style='text-align:center; padding:22px;'>Nenhum processo crítico encontrado para este filtro.</td></tr>";
+}
+
+function exportCriticalCsv() {
+  const rows = state.lastCriticalDisplayedRows || [];
+  const sep = ";";
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""').replace(/\r?\n/g, " | ")}"`;
+  const headers = [
+    "Indice Criticidade", "Planos", "Demandante", "Protocolo SEI", "Objeto Completo",
+    "Modalidade", "Risco", "Dias Atraso", "Tipo Atraso", "Status",
+    "Parado Em", "Responsavel Atual", "Valor Anual", "Observacoes SEI"
+  ];
+  const lines = [headers.map(esc).join(sep)];
+  for (const c of rows) {
+    lines.push([
+      c.criticality_score,
+      (c.plans_shared || [c.plan]).join(" + "),
+      c.demandante,
+      c.sei,
+      c.objeto || c.titulo,
+      c.modalidade,
+      c.nivel_risco,
+      c.delay_days,
+      c.delay_type,
+      c.status,
+      c.proxima_entrega,
+      c.responsavel_atual,
+      Number(c.valor_anual || 0).toFixed(2).replace(".", ","),
+      c.observacoes || "",
+    ].map(esc).join(sep));
+  }
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "processos_criticos_recorte.csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 /* ============================================================================
    TAB 4C: PROCESSO CONTRATAÇÃO (MAPEAMENTO BPMN 2.0 / ESTILO BIZAGI)
    ============================================================================ */
 async function loadProcessMap() {
-  const params = new URLSearchParams();
-  if (state.procPlan) params.set("plan", state.procPlan);
-  if (state.procModality) params.set("modalidade", state.procModality);
-  if (state.filters.demandante !== "Todos") params.set("demandante", state.filters.demandante);
-  if (state.filters.categoria !== "Todos") params.set("categoria", state.filters.categoria);
+  const extra = {};
+  if (state.procPlan) extra.catalog_plan = state.procPlan;
+  if (state.procModality) extra.catalog_modality = state.procModality;
+  const qs = buildQueryParams(extra);
 
-  const doc = await apiGet(`/api/documentation?${params.toString()}`);
+  const doc = await apiGet(`/api/process-map?${qs}`);
   state.cache.process = doc;
-  state.procPlan = doc.plan_catalog;
-  state.procModality = doc.selected_modality;
+  if (doc.mode === "aggregate") {
+    state.procPlan = doc.plan_catalog;
+    state.procModality = doc.selected_modality;
+  }
 
-  $("#procModSelect").innerHTML = doc.available_modalities
-    .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
-    .join("");
-  $("#procModSelect").value = doc.selected_modality;
+  if (doc.available_modalities && doc.available_modalities.length) {
+    $("#procModSelect").innerHTML = doc.available_modalities
+      .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+      .join("");
+    $("#procModSelect").value = doc.selected_modality;
+  }
 
   renderBizagiBpmn(doc);
 }
@@ -1281,8 +1445,67 @@ function renderBizagiBpmn(doc) {
     p.days += st.standard_days || 0;
   }
 
+  const isSingle = doc.mode === "single_process" && doc.process;
+  const singleBanner = $("#bpmnSingleBanner");
+  if (isSingle) {
+    const p = doc.process;
+    const focusStep = p.focus_step_index !== null && p.focus_step_index !== undefined ? steps[p.focus_step_index] : null;
+    const statusInfo = p.is_completed
+      ? "Processo concluído em todas as etapas"
+      : p.is_stopped
+      ? `Parou / Morreu em: ${focusStep ? focusStep.code + " — " + focusStep.artifact : p.proxima_entrega}`
+      : `Etapa atual (em andamento): ${focusStep ? focusStep.code + " — " + focusStep.artifact : p.proxima_entrega}`;
+
+    singleBanner.style.display = "flex";
+    singleBanner.className = `bpmn-single-banner${p.is_stopped ? " stopped" : ""}`;
+    singleBanner.innerHTML = `
+      <div style="flex:1; min-width:260px;">
+        <div style="font-size:11px; text-transform:uppercase; letter-spacing:0.06em; color:#ccfbf1; font-weight:700;">
+          🎯 Visão Gerencial Individual — ${escapeHtml(p.plan)} · SEI ${escapeHtml(p.sei)} · ${escapeHtml(p.demandante)}
+        </div>
+        <div style="font-size:15.5px; font-weight:800; margin-top:3px;">${escapeHtml(p.titulo)}</div>
+        <div style="font-size:12.5px; margin-top:4px; color:#e2f5f3;">
+          <strong>${escapeHtml(p.status)}</strong> (${escapeHtml(p.cumprimento)}) ·
+          ${escapeHtml(statusInfo)} ·
+          <strong>${p.deliveries_done}/${p.deliveries_total}</strong> etapas feitas
+          ${p.total_elapsed_days !== null ? ` · <strong>${fmtInt(p.total_elapsed_days)} dias</strong> decorridos` : ""}
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn" onclick="openContractDrawer('${escapeHtml(p.uid)}')">📄 Histórico SEI</button>
+        <button type="button" class="btn" onclick="clearSingleFilter('search')">✕ Voltar à Visão Geral</button>
+      </div>
+    `;
+  } else {
+    singleBanner.style.display = "none";
+    singleBanner.innerHTML = "";
+  }
+
   // KPIs do topo da aba Processo Contratação
-  $("#processKpis").innerHTML = `
+  $("#processKpis").innerHTML = isSingle
+    ? `
+    <div class="kpi-card hero">
+      <div class="kpi-label">Processo (${escapeHtml(doc.process.sei)})</div>
+      <div class="kpi-value">${doc.process.evolucao}%</div>
+      <div class="kpi-sub">${doc.process.deliveries_done} de ${doc.process.deliveries_total} etapas · ${escapeHtml(doc.selected_modality)}</div>
+    </div>
+    <div class="kpi-card accent-blue">
+      <div class="kpi-label">Tempo Total Decorrido</div>
+      <div class="kpi-value">${doc.process.total_elapsed_days !== null ? fmtInt(doc.process.total_elapsed_days) + " d" : "N/D"}</div>
+      <div class="kpi-sub">Ref.: ${fmtDateBR(doc.process.ref_date)} · ${fmtInt(uniqueLanes.length)} raias</div>
+    </div>
+    <div class="kpi-card ${doc.process.is_stopped ? "accent-danger" : "accent-teal"}">
+      <div class="kpi-label">${doc.process.is_stopped ? "Parou / Morreu em" : doc.process.is_completed ? "Situação Final" : "Etapa Atual (Em Andamento)"}</div>
+      <div class="kpi-value" style="font-size:17px;">${escapeHtml(doc.process.proxima_entrega || doc.process.status)}</div>
+      <div class="kpi-sub">Responsável: <strong>${escapeHtml(doc.process.responsavel_atual)}</strong></div>
+    </div>
+    <div class="kpi-card accent-warn">
+      <div class="kpi-label">Valor Anual / Prazo</div>
+      <div class="kpi-value" style="font-size:20px;">${doc.process.valor_anual ? fmtBRLShort(doc.process.valor_anual) : "N/D"}</div>
+      <div class="kpi-sub">Prazo conclusão: <strong>${fmtDateBR(doc.process.prazo_conclusao)}</strong></div>
+    </div>
+  `
+    : `
     <div class="kpi-card hero">
       <div class="kpi-label">Fluxo Mapeado (${escapeHtml(doc.plan_catalog)})</div>
       <div class="kpi-value">${fmtInt(steps.length)} etapas</div>
@@ -1463,25 +1686,31 @@ function renderBizagiBpmn(doc) {
     const a = positioned[i];
     const b = positioned[i + 1];
     const isHandoff = a.laneIdx !== b.laneIdx;
-    const strokeCol = isHandoff ? "#0f766e" : "#475569";
-    const marker = isHandoff ? "url(#bpmnArrowHandoff)" : "url(#bpmnArrow)";
+    const isFutureEdge =
+      isSingle &&
+      ((b.kind === "task" && b.step.stage_state === "future") ||
+        (a.kind === "task" && (a.step.stage_state === "future" || a.step.stage_state === "stopped_here" || a.step.stage_state === "current")));
+    const strokeCol = isFutureEdge ? "#cbd5e1" : (isHandoff ? "#0f766e" : "#475569");
+    const marker = isHandoff && !isFutureEdge ? "url(#bpmnArrowHandoff)" : "url(#bpmnArrow)";
+    const dashAttr = isFutureEdge ? 'stroke-dasharray="5 4"' : "";
     const x1 = a.rightX;
     const y1 = a.cy;
     const x2 = b.leftX - 2;
     const y2 = b.cy;
 
     if (!isHandoff) {
-      svgParts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${strokeCol}" stroke-width="1.8" marker-end="${marker}" />`);
+      svgParts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${strokeCol}" stroke-width="1.8" ${dashAttr} marker-end="${marker}" />`);
     } else {
       const midX = x1 + (x2 - x1) / 2;
       svgParts.push(`
         <path d="M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}"
-              fill="none" stroke="${strokeCol}" stroke-width="1.9" stroke-linejoin="round" marker-end="${marker}" />
+              fill="none" stroke="${strokeCol}" stroke-width="1.9" ${dashAttr} stroke-linejoin="round" marker-end="${marker}" />
       `);
     }
   }
 
   // Nós BPMN (Start, Tasks, Gateways, End)
+  let focusNodePos = null;
   for (const n of positioned) {
     if (n.kind === "start") {
       svgParts.push(`
@@ -1492,8 +1721,9 @@ function renderBizagiBpmn(doc) {
         </g>
       `);
     } else if (n.kind === "end") {
+      const endOpacity = isSingle && !doc.process.is_completed ? 'opacity="0.4"' : "";
       svgParts.push(`
-        <g>
+        <g ${endOpacity}>
           <circle cx="${n.cx}" cy="${n.cy}" r="18" fill="#fee2e2" stroke="#b91c1c" stroke-width="4" filter="url(#nodeShadow)" />
           <circle cx="${n.cx}" cy="${n.cy}" r="12" fill="none" stroke="#b91c1c" stroke-width="1.5" />
           <text x="${n.cx}" y="${n.cy + 31}" fill="#991b1b" font-size="10" font-weight="700" text-anchor="middle">Fim / Execução</text>
@@ -1511,35 +1741,107 @@ function renderBizagiBpmn(doc) {
       `);
     } else if (n.kind === "task") {
       const st = n.step;
-      const hl = state.bpmnHighlight;
+      const x = n.x;
+      const y = n.cy - taskH / 2;
+      const titleLines = _wrapSvgLines(st.artifact, 23, 2);
+
       let fill = "#ffffff";
       let stroke = "#0f766e";
       let badgeFill = "#ccfbf1";
       let badgeText = "#115e59";
-      if (hl && st.risk_level === "Crítico") {
-        fill = "#fef2f2";
-        stroke = "#dc2626";
-        badgeFill = "#fee2e2";
-        badgeText = "#991b1b";
-      } else if (hl && st.risk_level === "Atenção") {
-        fill = "#fffbeb";
-        stroke = "#d97706";
-        badgeFill = "#fef3c7";
-        badgeText = "#92400e";
+      let extraOpacity = "";
+      let extraDash = "";
+      let footerTxt = "";
+      let topRightTxt = `${st.standard_days} d.u.`;
+      let indicatorSvg = "";
+
+      if (isSingle) {
+        const ss = st.stage_state;
+        const dDays = st.days_in_stage;
+        if (ss === "done_on_time") {
+          fill = "#ecfdf5";
+          stroke = "#059669";
+          badgeFill = "#d1fae5";
+          badgeText = "#065f46";
+          topRightTxt = st.actual_date ? fmtDateBR(st.actual_date).slice(0, 5) : "✓";
+          footerTxt = dDays !== null ? `✓ ${dDays}d nesta etapa (no prazo)` : "✓ Concluída no prazo";
+        } else if (ss === "done_delayed") {
+          fill = "#fff7ed";
+          stroke = "#ea580c";
+          badgeFill = "#ffedd5";
+          badgeText = "#9a3412";
+          topRightTxt = st.actual_date ? fmtDateBR(st.actual_date).slice(0, 5) : "⚠";
+          const sl = st.compliance_days !== null ? ` (${st.compliance_days} d.u.)` : "";
+          footerTxt = dDays !== null ? `⚠ ${dDays}d na etapa${sl}` : `⚠ Atraso${sl}`;
+        } else if (ss === "current") {
+          focusNodePos = n;
+          fill = "#eff6ff";
+          stroke = "#2563eb";
+          badgeFill = "#dbeafe";
+          badgeText = "#1e40af";
+          topRightTxt = "EM ANDAMENTO";
+          footerTxt = dDays !== null ? `● Há ${dDays} dias nesta etapa` : "● Etapa atual em execução";
+          indicatorSvg = `
+            <rect class="bpmn-pulse-ring" x="${x - 3}" y="${y - 3}" width="${taskW + 6}" height="${taskH + 6}" rx="12"
+                  fill="none" stroke="#2563eb" stroke-width="3" />
+            <g class="bpmn-pointer-float">
+              <rect x="${n.cx - 54}" y="${y - 30}" width="108" height="20" rx="10" fill="#1d4ed8" />
+              <text x="${n.cx}" y="${y - 16.5}" fill="#ffffff" font-size="9.5" font-weight="800" text-anchor="middle">▼ ESTÁ AQUI</text>
+              <polygon points="${n.cx - 6},${y - 10} ${n.cx + 6},${y - 10} ${n.cx},${y - 2}" fill="#1d4ed8" />
+            </g>
+          `;
+        } else if (ss === "stopped_here") {
+          focusNodePos = n;
+          fill = "#fef2f2";
+          stroke = "#dc2626";
+          badgeFill = "#fee2e2";
+          badgeText = "#991b1b";
+          const stopLabel = doc.process.status === "Suspensa" ? "⏸ SUSPENSA AQUI" : "✕ PAROU / MORREU AQUI";
+          topRightTxt = doc.process.status.toUpperCase();
+          footerTxt = dDays !== null ? `✕ Parado há ${dDays} dias` : `✕ Processo ${doc.process.status.toLowerCase()}`;
+          indicatorSvg = `
+            <rect x="${x - 3}" y="${y - 3}" width="${taskW + 6}" height="${taskH + 6}" rx="12"
+                  fill="none" stroke="#dc2626" stroke-width="3.5" stroke-dasharray="6 3" />
+            <g>
+              <rect x="${n.cx - 70}" y="${y - 30}" width="140" height="20" rx="10" fill="#dc2626" />
+              <text x="${n.cx}" y="${y - 16.5}" fill="#ffffff" font-size="9.2" font-weight="800" text-anchor="middle">${stopLabel}</text>
+              <polygon points="${n.cx - 6},${y - 10} ${n.cx + 6},${y - 10} ${n.cx},${y - 2}" fill="#dc2626" />
+            </g>
+          `;
+        } else {
+          // future
+          fill = "#f8fafc";
+          stroke = "#94a3b8";
+          badgeFill = "#e2e8f0";
+          badgeText = "#64748b";
+          extraOpacity = 'opacity="0.48"';
+          extraDash = 'stroke-dasharray="5 3"';
+          footerTxt = doc.process.is_stopped ? "Não executada" : "Etapa futura";
+        }
+      } else {
+        const hl = state.bpmnHighlight;
+        if (hl && st.risk_level === "Crítico") {
+          fill = "#fef2f2";
+          stroke = "#dc2626";
+          badgeFill = "#fee2e2";
+          badgeText = "#991b1b";
+        } else if (hl && st.risk_level === "Atenção") {
+          fill = "#fffbeb";
+          stroke = "#d97706";
+          badgeFill = "#fef3c7";
+          badgeText = "#92400e";
+        }
+        footerTxt = `${st.hist_delay_rate_pct}% atraso · ${st.hist_avg_delay_bdays}d méd.`;
       }
 
-      const x = n.x;
-      const y = n.cy - taskH / 2;
-      const titleLines = _wrapSvgLines(st.artifact, 23, 2);
-      const footerTxt = `${st.hist_delay_rate_pct}% atraso · ${st.hist_avg_delay_bdays}d méd.`;
-
       svgParts.push(`
-        <g class="bpmn-node" data-step-idx="${n.index}" onclick="selectBpmnStep(${n.index})">
+        <g class="bpmn-node" data-step-idx="${n.index}" ${extraOpacity} onclick="selectBpmnStep(${n.index})">
+          ${indicatorSvg}
           <rect class="task-box" x="${x}" y="${y}" width="${taskW}" height="${taskH}" rx="9"
-                fill="${fill}" stroke="${stroke}" stroke-width="2" filter="url(#nodeShadow)" />
+                fill="${fill}" stroke="${stroke}" stroke-width="${isSingle && (st.stage_state === "current" || st.stage_state === "stopped_here") ? "2.8" : "2"}" ${extraDash} filter="url(#nodeShadow)" />
           <rect x="${x + 7}" y="${y + 6}" width="38" height="16" rx="4" fill="${badgeFill}" />
           <text x="${x + 26}" y="${y + 17.5}" fill="${badgeText}" font-size="9.5" font-weight="800" text-anchor="middle">${escapeHtml(st.code)}</text>
-          <text x="${x + taskW - 8}" y="${y + 17.5}" fill="#475569" font-size="9.5" font-weight="700" text-anchor="end">${st.standard_days} d.u.</text>
+          <text x="${x + taskW - 8}" y="${y + 17.5}" fill="#475569" font-size="9" font-weight="700" text-anchor="end">${escapeHtml(topRightTxt)}</text>
           ${titleLines
             .map(
               (ln, li) => `
@@ -1549,7 +1851,7 @@ function renderBizagiBpmn(doc) {
             `
             )
             .join("")}
-          <text x="${x + 9}" y="${y + taskH - 7}" fill="${badgeText}" font-size="9.3" font-weight="600">
+          <text x="${x + 9}" y="${y + taskH - 7}" fill="${badgeText}" font-size="9.2" font-weight="700">
             ${escapeHtml(footerTxt)}
           </text>
         </g>
@@ -1560,6 +1862,15 @@ function renderBizagiBpmn(doc) {
   svgParts.push(`</svg>`);
   host.innerHTML = svgParts.join("");
   applyBpmnZoom();
+
+  // Auto-scroll suave até a etapa atual (pulsando) ou ponto onde o processo parou/morreu
+  if (isSingle && focusNodePos) {
+    const vp = $("#bpmnViewport");
+    const targetScrollX = Math.max(0, (focusNodePos.cx - leftOffset) * state.bpmnZoom - vp.clientWidth / 2 + 90);
+    const targetScrollY = Math.max(0, focusNodePos.cy * state.bpmnZoom - vp.clientHeight / 2);
+    vp.scrollTo({ left: targetScrollX, top: targetScrollY, behavior: "smooth" });
+    selectBpmnStep(focusNodePos.index);
+  }
 }
 
 function applyBpmnZoom() {
@@ -1588,6 +1899,39 @@ window.selectBpmnStep = function (idx) {
   $$("#bizagiBpmnSvg .bpmn-node").forEach((el) => {
     el.classList.toggle("selected", Number(el.dataset.stepIdx) === idx);
   });
+
+  if (doc.mode === "single_process" && doc.process) {
+    const stateLabels = {
+      done_on_time: ["Concluída no Prazo", "badge-ok"],
+      done_delayed: ["Concluída com Atraso", "badge-warn"],
+      current: ["● Etapa Atual (Em Andamento)", "badge-blue"],
+      stopped_here: [`✕ Processo ${doc.process.status} nesta Etapa`, "badge-danger"],
+      future: ["Etapa Futura / Não Alcançada", "badge-muted"],
+    };
+    const [stLbl, stCls] = stateLabels[st.stage_state] || ["Etapa", "badge-muted"];
+    $("#bpmnStepInspector").innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:8px;">
+        <div>
+          <span class="badge badge-teal">${escapeHtml(st.code)} (${escapeHtml(st.canonical_code || st.code)})</span>
+          <span class="badge badge-blue">${escapeHtml(st.lifecycle_phase)}</span>
+          <span class="badge ${stCls}">${escapeHtml(stLbl)}</span>
+          <h3 style="font-size:15px; color:var(--sidebar-bg); margin-top:6px;">${escapeHtml(st.artifact)}</h3>
+        </div>
+        <div style="text-align:right; font-size:12px; color:var(--text-secondary);">
+          <div>Raia / Responsável: <strong>${escapeHtml(st.responsible)}</strong></div>
+          <div>Processo SEI: <strong>${escapeHtml(doc.process.sei)}</strong></div>
+        </div>
+      </div>
+      <div class="detail-meta-grid" style="margin-bottom:0;">
+        <div class="detail-meta-box"><small>Dias Reais nesta Etapa</small><strong style="color:${st.stage_state === "stopped_here" || st.stage_state === "done_delayed" ? "#dc2626" : "#0f172a"}">${st.days_in_stage !== null ? fmtInt(st.days_in_stage) + " dias corridos" : "Não iniciada"}</strong></div>
+        <div class="detail-meta-box"><small>Data Planejada</small><strong>${fmtDateBR(st.planned_date)}</strong></div>
+        <div class="detail-meta-box"><small>Data Realizada</small><strong>${fmtDateBR(st.actual_date)}</strong></div>
+        <div class="detail-meta-box"><small>Prazo Normativo</small><strong>${st.standard_days} dias úteis</strong></div>
+        <div class="detail-meta-box"><small>Saldo SLA da Etapa</small><strong style="color:${st.compliance_days !== null && st.compliance_days < 0 ? "#dc2626" : "#065f46"}">${st.compliance_days !== null ? (st.compliance_days >= 0 ? "+" : "") + st.compliance_days + " d.u." : "-"}</strong></div>
+      </div>
+    `;
+    return;
+  }
 
   const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
   $("#bpmnStepInspector").innerHTML = `
@@ -2192,19 +2536,20 @@ function wireEvents() {
     });
   });
 
-  // Critical processes sortable headers
-  $$("#criticalTable thead th.sortable").forEach((th) => {
-    th.addEventListener("click", () => {
-      const col = th.dataset.csort;
-      if (state.criticalSort.by === col) {
-        state.criticalSort.dir = state.criticalSort.dir === "asc" ? "desc" : "asc";
-      } else {
-        state.criticalSort.by = col;
-        state.criticalSort.dir = col === "valor_anual" ? "desc" : "asc";
-      }
-      if (state.cache.critical) renderCriticalProcesses(state.cache.critical);
-    });
+  // Critical processes sortable headers + controls
+  bindGenericTableSort("criticalTable", () => state.cache.critical && renderCriticalProcesses(state.cache.critical));
+  bindGenericTableSort("critDemandanteTable", () => state.cache.critical && renderCriticalUnitMatrices(state.cache.critical));
+  bindGenericTableSort("critRespTable", () => state.cache.critical && renderCriticalUnitMatrices(state.cache.critical));
+
+  $("#critIncludeCompleted").addEventListener("change", async (e) => {
+    state.criticalIncludeCompleted = e.target.checked;
+    await refreshAllViews();
   });
+  $("#btnToggleMethodology").addEventListener("click", () => {
+    const p = $("#criticalMethodologyPanel");
+    p.style.display = p.style.display === "none" ? "block" : "none";
+  });
+  $("#btnExportCriticalCsv").addEventListener("click", exportCriticalCsv);
 
   // Table sortable headers
   $$("#contractsTable thead th.sortable").forEach((th) => {
@@ -2312,35 +2657,160 @@ function wireEvents() {
     if (e.target.id === "detailDrawerBackdrop") closeContractDrawer();
   });
 
-  // Upload modal
-  const closeUpload = () => $("#uploadModalBackdrop").classList.remove("open");
+  // Rename label modal
+  const closeRename = () => $("#renameModalBackdrop").classList.remove("open");
+  $("#btnCloseRename").addEventListener("click", closeRename);
+  $("#btnCancelRename").addEventListener("click", closeRename);
+  $("#btnConfirmRename").addEventListener("click", submitRenamePlan);
+  $("#renameLabelInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitRenamePlan();
+    if (e.key === "Escape") closeRename();
+  });
+  $("#renameModalBackdrop").addEventListener("click", (e) => {
+    if (e.target.id === "renameModalBackdrop") closeRename();
+  });
+
+  // Upload modal with staged progress tracking
+  const setUploadStage = (idx, pct, statusText, isError = false) => {
+    $("#uploadProgFill").style.width = `${pct}%`;
+    $("#uploadProgPercent").textContent = `${pct}%`;
+    $("#uploadProgStatus").textContent = statusText;
+    $$("#uploadStepsList .ai-step-item").forEach((el, i) => {
+      el.classList.remove("active", "done");
+      const icon = el.querySelector(".ai-step-icon");
+      if (i < idx) {
+        el.classList.add("done");
+        icon.textContent = "✓";
+      } else if (i === idx) {
+        el.classList.add(isError ? "active" : "active");
+        icon.textContent = isError ? "✕" : "◌";
+      } else {
+        icon.textContent = "○";
+      }
+    });
+  };
+
+  const resetUploadModal = () => {
+    $("#uploadFormArea").style.display = "block";
+    $("#uploadProgressArea").style.display = "none";
+    $("#uploadStatusMsg").innerHTML = "";
+    $("#btnConfirmUpload").disabled = false;
+    $("#btnConfirmUpload").style.display = "inline-flex";
+  };
+
+  const closeUpload = () => {
+    $("#uploadModalBackdrop").classList.remove("open");
+    resetUploadModal();
+  };
+
   $("#btnOpenUpload").addEventListener("click", () => {
-    $("#uploadStatusMsg").textContent = "";
+    resetUploadModal();
     $("#uploadModalBackdrop").classList.add("open");
   });
   $("#btnCloseUpload").addEventListener("click", closeUpload);
   $("#btnCancelUpload").addEventListener("click", closeUpload);
+
   $("#btnConfirmUpload").addEventListener("click", async () => {
     const file = $("#uploadFileInput").files[0];
     if (!file) {
       $("#uploadStatusMsg").innerHTML = `<span style="color:#dc2626">Selecione um arquivo .xlsx primeiro.</span>`;
       return;
     }
+
     const fd = new FormData();
     fd.append("file", file);
     const lbl = $("#uploadPlanLabel").value.trim();
     if (lbl) fd.append("plan_label", lbl);
-    $("#uploadStatusMsg").textContent = "Processando planilha...";
+    fd.append("strict", $("#uploadStrictCheck").checked ? "true" : "false");
+
+    $("#uploadFormArea").style.display = "none";
+    $("#uploadProgressArea").style.display = "block";
+    $("#uploadProgTitle").textContent = "Importando planilha Excel...";
+    $("#uploadProgFile").textContent = `${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+    $("#uploadStatusMsg").innerHTML = "";
+    $("#btnConfirmUpload").disabled = true;
+    setUploadStage(0, 8, "Enviando arquivo ao servidor...");
+
+    let serverTimers = [];
+    const clearTimers = () => { serverTimers.forEach(clearTimeout); serverTimers = []; };
+
     try {
-      const resp = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || "Falha ao importar");
-      $("#uploadStatusMsg").innerHTML = `<span style="color:#065f46"><strong>Sucesso!</strong> ${data.contracts_loaded} contratações carregadas em "${escapeHtml(data.plan)}".</span>`;
+      const data = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/upload", true);
+        xhr.timeout = 120000; // 120s timeout para planilhas grandes no Render
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const upPct = Math.min(35, Math.max(8, Math.round((ev.loaded / ev.total) * 35)));
+            setUploadStage(0, upPct, `Enviando arquivo (${Math.round((ev.loaded / ev.total) * 100)}%)...`);
+          }
+        };
+
+        xhr.upload.onload = () => {
+          setUploadStage(1, 45, "Arquivo enviado! Detectando layout e lendo abas...");
+          serverTimers.push(setTimeout(() => setUploadStage(1, 62, "Extraindo contratações, entregas e datas..."), 1800));
+          serverTimers.push(setTimeout(() => setUploadStage(2, 78, "Validando qualidade dos dados (prazos, riscos, valores)..."), 4200));
+        };
+
+        xhr.onload = () => {
+          clearTimers();
+          let parsed = null;
+          try {
+            parsed = JSON.parse(xhr.responseText || "{}");
+          } catch (_) {
+            parsed = { detail: `Resposta inválida do servidor (HTTP ${xhr.status}).` };
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(parsed);
+          } else {
+            reject(new Error(parsed.detail || `Erro HTTP ${xhr.status} ao importar planilha.`));
+          }
+        };
+
+        xhr.onerror = () => {
+          clearTimers();
+          reject(new Error("Falha de conexão com o servidor durante o envio. Tente novamente."));
+        };
+
+        xhr.ontimeout = () => {
+          clearTimers();
+          reject(new Error("Tempo limite excedido (120s). A planilha pode estar muito grande para o plano gratuito do servidor."));
+        };
+
+        xhr.send(fd);
+      });
+
+      setUploadStage(3, 90, "Indexando base e atualizando dashboards...");
       await loadMeta(false);
       await refreshAllViews();
-      setTimeout(closeUpload, 1100);
+
+      // Concluído 100%
+      $$("#uploadStepsList .ai-step-item").forEach((el) => {
+        el.classList.remove("active");
+        el.classList.add("done");
+        el.querySelector(".ai-step-icon").textContent = "✓";
+      });
+      $("#uploadProgFill").style.width = "100%";
+      $("#uploadProgPercent").textContent = "100%";
+      $("#uploadProgTitle").textContent = "Importação concluída!";
+      $("#uploadProgStatus").textContent = `${data.contracts_loaded} contratações carregadas em "${data.plan}".`;
+
+      const val = data.validation;
+      const warnHtml = val && val.has_warnings
+        ? `<div style="margin-top:8px; padding:8px 10px; background:#fffbeb; border:1px solid #fde68a; border-radius:6px; color:#92400e; font-size:11.8px;">
+             <strong>Alertas de qualidade encontrados:</strong><br>• ${val.issues.map(escapeHtml).join("<br>• ")}
+           </div>`
+        : "";
+      $("#uploadStatusMsg").innerHTML = `<div style="color:#065f46; font-weight:600;">✓ Planilha "${escapeHtml(data.plan)}" integrada com sucesso (${data.contracts_loaded} processos).</div>${warnHtml}`;
+      $("#btnConfirmUpload").style.display = "none";
     } catch (err) {
-      $("#uploadStatusMsg").innerHTML = `<span style="color:#dc2626">${escapeHtml(err.message)}</span>`;
+      clearTimers();
+      $("#uploadProgTitle").textContent = "Não foi possível concluir a importação";
+      $("#uploadProgStatus").textContent = "Ocorreu um erro durante o processamento.";
+      $("#uploadStatusMsg").innerHTML = `<div style="padding:9px 11px; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; color:#991b1b;"><strong>Erro:</strong> ${escapeHtml(err.message)}</div>`;
+      $("#btnConfirmUpload").disabled = false;
+      $("#uploadFormArea").style.display = "block";
     }
   });
 }

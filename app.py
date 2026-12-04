@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +28,7 @@ from analytics_engine import (
     compute_documentation_and_flow,
     compute_failures_and_risks,
     compute_overview,
+    compute_process_map_view,
     filter_contracts,
     get_filter_options,
     simulate_schedule,
@@ -214,11 +216,12 @@ def api_critical_processes(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    include_completed: bool = False,
 ):
     filtered = _apply_query_filters(
         plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
     )
-    return compute_critical_processes(filtered)
+    return compute_critical_processes(filtered, include_completed=include_completed)
 
 
 @app.get("/api/documentation")
@@ -232,6 +235,34 @@ def api_documentation(
         plan=plan, demandante=demandante, modalidade=modalidade, categoria=categoria
     )
     return compute_documentation_and_flow(store, filtered, plan=plan, modalidade=modalidade)
+
+
+@app.get("/api/process-map")
+def api_process_map(
+    plan: Optional[str] = None,
+    demandante: Optional[str] = None,
+    modalidade: Optional[str] = None,
+    categoria: Optional[str] = None,
+    status: Optional[str] = None,
+    cumprimento: Optional[str] = None,
+    deadline_ym: Optional[str] = None,
+    fluxo: Optional[str] = None,
+    risco: Optional[str] = None,
+    search: Optional[str] = None,
+    catalog_plan: Optional[str] = None,
+    catalog_modality: Optional[str] = None,
+):
+    filtered = _apply_query_filters(
+        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
+    )
+    return compute_process_map_view(
+        store,
+        filtered,
+        catalog_plan=catalog_plan or (plan if plan and plan != "Todos" else None),
+        catalog_modality=catalog_modality or (modalidade if modalidade and modalidade != "Todos" else None),
+        search_active=bool(search and search.strip()),
+        search_query=search,
+    )
 
 
 class SimulatorRequest(BaseModel):
@@ -321,14 +352,35 @@ def api_ai_chat(req: AIChatRequest):
     return {"answer": answer, "engine": "Motor Analítico Local"}
 
 
+class RenamePlanRequest(BaseModel):
+    source_file: str
+    new_label: str
+
+
+@app.post("/api/plans/rename")
+def api_rename_plan(req: RenamePlanRequest):
+    try:
+        res = store.rename_plan(req.source_file, req.new_label)
+        return {"ok": True, **res}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/upload")
 async def api_upload(
     file: UploadFile = File(...),
     plan_label: Optional[str] = Form(default=None),
+    strict: bool = Form(default=False),
 ):
     try:
         raw = await file.read()
-        info = store.add_uploaded_file(file.filename or "planilha.xlsx", raw, custom_plan_label=plan_label)
+        info = await run_in_threadpool(
+            store.add_uploaded_file,
+            file.filename or "planilha.xlsx",
+            raw,
+            plan_label,
+            strict,
+        )
         return {"ok": True, **info}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -377,6 +429,11 @@ def api_export_csv(
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/favicon.ico")
+def serve_favicon():
+    return FileResponse(STATIC_DIR / "favicon.ico")
 
 
 @app.get("/")

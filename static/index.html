@@ -6,11 +6,8 @@
   <title>Secretaria de Auditoria | Gestão e Diagnóstico de Contratações</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico" />
   <link rel="shortcut icon" href="/static/favicon.ico" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <script src="/static/chart.umd.min.js"></script>
 </head>
 <body>
   <div id="globalLoader" class="loader-overlay">Atualizando painel...</div>
@@ -449,32 +446,109 @@
         <section id="tab-critical" class="tab-panel">
           <div class="kpi-grid" id="criticalKpis"></div>
 
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <div class="card-title">Processos Críticos Prioritários (Amostra e Histórico SEI)</div>
-                <div class="card-subtitle">Ordenados por nível de risco, situação de prazo e valor estimado — clique em qualquer registro para abrir o Raio-X completo</div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Gargalos por Demandante (Unidade)</div>
+                  <div class="card-subtitle">Clique em uma unidade para filtrar a lista abaixo</div>
+                </div>
               </div>
+              <div class="table-wrap" style="max-height:240px;">
+                <table id="critDemandanteTable">
+                  <thead>
+                    <tr>
+                      <th class="sortable" data-scol="name">Demandante</th>
+                      <th class="sortable" data-scol="count" data-stype="num" style="text-align:right">Críticos</th>
+                      <th class="sortable" data-scol="overdue_final_count" data-stype="num" style="text-align:right">Prazo Venc.</th>
+                      <th class="sortable" data-scol="avg_delay_days" data-stype="num" style="text-align:right">Atraso Méd.</th>
+                      <th class="sortable" data-scol="value" data-stype="num" style="text-align:right">Valor Represado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="critDemandanteTbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Gargalos por Responsável Atual</div>
+                  <div class="card-subtitle">Clique em uma área para filtrar a lista abaixo</div>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:240px;">
+                <table id="critRespTable">
+                  <thead>
+                    <tr>
+                      <th class="sortable" data-scol="name">Responsável</th>
+                      <th class="sortable" data-scol="count" data-stype="num" style="text-align:right">Críticos</th>
+                      <th class="sortable" data-scol="overdue_final_count" data-stype="num" style="text-align:right">Prazo Venc.</th>
+                      <th class="sortable" data-scol="avg_delay_days" data-stype="num" style="text-align:right">Atraso Méd.</th>
+                      <th class="sortable" data-scol="value" data-stype="num" style="text-align:right">Valor Represado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="critRespTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header" style="align-items:flex-start;">
+              <div>
+                <div class="card-title">Processos Críticos Prioritários (Deduplicados por SEI)</div>
+                <div class="card-subtitle" id="criticalSubtitle">Ordenados pelo Índice de Criticidade (0–100) · Shift+clique nas colunas combina critérios de ordenação</div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <label class="btn" style="gap:6px; font-weight:600; font-size:12px;">
+                  <input type="checkbox" id="critIncludeCompleted" />
+                  Incluir concluídas
+                </label>
+                <button type="button" class="btn" id="btnToggleMethodology">ⓘ Metodologia (0–100)</button>
+                <button type="button" class="btn btn-primary" id="btnExportCriticalCsv">⬇ Exportar CSV (Recorte)</button>
+              </div>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
               <div class="segmented" id="criticalFilterToggle">
                 <button type="button" class="active" data-cfilter="all">Todos Críticos</button>
                 <button type="button" data-cfilter="risk_critical">Risco Crítico</button>
-                <button type="button" data-cfilter="delayed">Atrasados</button>
-                <button type="button" data-cfilter="failed">Interr. / Frustr. / Susp.</button>
+                <button type="button" data-cfilter="overdue_final">Prazo Final Vencido</button>
+                <button type="button" data-cfilter="stage_delayed">Etapa Atrasada</button>
+                <button type="button" data-cfilter="failed">Interr. / Frustr. / Deserta / Susp.</button>
+              </div>
+              <div id="criticalUnitChip" style="display:none;"></div>
+            </div>
+
+            <div id="criticalMethodologyPanel" class="finding-card info" style="display:none; margin-bottom:14px;">
+              <div style="font-weight:700; margin-bottom:4px;">Metodologia do Índice de Criticidade (0 a 100 pontos)</div>
+              <div style="font-size:12.2px; color:var(--text-secondary); line-height:1.55;">
+                Cada processo recebe uma nota composta por 5 dimensões:
+                <strong>1) Nível de Risco (0–30 pts)</strong>: Crítico=30, Alto=20, Moderado=10, Pequeno=4 ·
+                <strong>2) Dias de Atraso (0–30 pts)</strong>: proporcional aos dias de atraso (+4 pts se o Prazo Final já venceu) ·
+                <strong>3) Situação (0–20 pts)</strong>: Interrompida/Frustrada/Deserta=20, Suspensa=15, Em andamento atrasada=12, A iniciar=6 ·
+                <strong>4) Valor Anual (0–12 pts)</strong>: escala logarítmica sobre o valor estimado ·
+                <strong>5) Estagnação (0–8 pts)</strong>: proporcional ao percentual pendente de evolução.<br>
+                <em>Deduplicação:</em> Processos com o mesmo Protocolo SEI em múltiplos planos são consolidados em um único registro (priorizando o plano mais recente), evitando dupla contagem de valor.
               </div>
             </div>
+
             <div class="table-wrap" style="max-height:64vh;">
               <table id="criticalTable">
                 <thead>
                   <tr>
-                    <th class="sortable" data-csort="plan">Plano</th>
-                    <th class="sortable" data-csort="demandante">Demandante</th>
-                    <th class="sortable" data-csort="sei">Protocolo SEI</th>
-                    <th class="sortable" data-csort="titulo">Objeto</th>
-                    <th class="sortable" data-csort="nivel_risco">Risco</th>
-                    <th class="sortable" data-csort="status">Status / Prazo</th>
-                    <th class="sortable" data-csort="proxima_entrega">Parado em / Responsável</th>
+                    <th class="sortable" data-scol="criticality_score" data-stype="num" style="text-align:center">Índice</th>
+                    <th class="sortable" data-scol="plan">Plano(s)</th>
+                    <th class="sortable" data-scol="demandante">Demandante</th>
+                    <th class="sortable" data-scol="sei">Protocolo SEI</th>
+                    <th class="sortable" data-scol="objeto">Objeto</th>
+                    <th class="sortable" data-scol="nivel_risco" data-stype="risk">Risco</th>
+                    <th class="sortable" data-scol="delay_days" data-stype="num" style="text-align:right">Dias Atraso</th>
+                    <th class="sortable" data-scol="status">Status / Tipo Atraso</th>
+                    <th class="sortable" data-scol="proxima_entrega">Parado em / Responsável</th>
                     <th>Resumo SEI (Observações)</th>
-                    <th class="sortable" data-csort="valor_anual" style="text-align:right">Valor Anual</th>
+                    <th class="sortable" data-scol="valor_anual" data-stype="num" style="text-align:right">Valor Anual</th>
                   </tr>
                 </thead>
                 <tbody id="criticalTbody"></tbody>
@@ -485,6 +559,7 @@
 
         <!-- ===================== ABA 4C: PROCESSO CONTRATAÇÃO (BPMN BIZAGI) ===================== -->
         <section id="tab-process" class="tab-panel">
+          <div id="bpmnSingleBanner" style="display:none;"></div>
           <div class="kpi-grid" id="processKpis"></div>
 
           <div class="card">
@@ -720,26 +795,106 @@
 
   <!-- MODAL IMPORTAÇÃO DE PLANILHA -->
   <div id="uploadModalBackdrop" class="modal-backdrop">
-    <div class="modal-box">
+    <div class="modal-box ai-modal-box">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h3 style="font-size:16px; color:var(--sidebar-bg);">Importar Nova Planilha Excel (.xlsx)</h3>
         <button class="drawer-close" id="btnCloseUpload">×</button>
       </div>
-      <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
-        O sistema reconhece automaticamente os formatos <strong>PGC (aba CONTRATAÇÕES)</strong> e <strong>Cronograma Integrado PCA (aba Contratações)</strong>.
-      </p>
-      <div class="sim-field" style="margin-bottom:12px;">
-        <label>Rótulo do Plano (opcional)</label>
-        <input type="text" id="uploadPlanLabel" placeholder="Ex: PCA 2027" />
+      <div id="uploadFormArea">
+        <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
+          O sistema reconhece automaticamente os formatos <strong>PGC (aba CONTRATAÇÕES)</strong> e <strong>Cronograma Integrado PCA (aba Contratações)</strong>, incluindo anos anteriores (ex: 2022, 2023).
+        </p>
+        <div class="sim-field" style="margin-bottom:12px;">
+          <label>Rótulo do Plano (opcional)</label>
+          <input type="text" id="uploadPlanLabel" placeholder="Ex: PGC 2022 ou PCA 2027" />
+        </div>
+        <div class="sim-field" style="margin-bottom:12px;">
+          <label>Arquivo .xlsx</label>
+          <input type="file" id="uploadFileInput" accept=".xlsx" />
+        </div>
+        <label style="display:flex; align-items:flex-start; gap:8px; font-size:12px; color:var(--text-secondary); margin-bottom:14px; cursor:pointer;">
+          <input type="checkbox" id="uploadStrictCheck" style="margin-top:2px;" />
+          <span><strong>Modo estrito:</strong> barrar gravação se houver prazos implausíveis, risco vazio, valor zerado ou evolução 100% sem conclusão (desmarcado: importa e exibe os alertas).</span>
+        </label>
       </div>
-      <div class="sim-field" style="margin-bottom:16px;">
-        <label>Arquivo .xlsx</label>
-        <input type="file" id="uploadFileInput" accept=".xlsx" />
+
+      <!-- Painel de Progresso e Etapas da Importação -->
+      <div id="uploadProgressArea" style="display:none; margin-bottom:14px;">
+        <div class="ai-modal-top" style="margin-bottom:12px;">
+          <div class="ai-spinner" id="uploadSpinnerIcon" style="width:38px; height:38px; font-size:16px;">⬆</div>
+          <div>
+            <strong id="uploadProgTitle" style="font-size:14px; color:var(--sidebar-bg);">Importando planilha...</strong>
+            <div id="uploadProgFile" style="font-size:11.5px; color:var(--text-muted);"></div>
+          </div>
+        </div>
+        <div class="ai-progress-wrap" style="margin-bottom:12px;">
+          <div class="ai-progress-header">
+            <span id="uploadProgStatus">Preparando envio...</span>
+            <strong id="uploadProgPercent">0%</strong>
+          </div>
+          <div class="ai-progress-track">
+            <div id="uploadProgFill" class="ai-progress-fill" style="width:0%"></div>
+          </div>
+        </div>
+        <div id="uploadStepsList" class="ai-steps-list">
+          <div class="ai-step-item" data-ustep="0">
+            <span class="ai-step-icon">○</span>
+            <div>
+              <strong>1. Enviando arquivo .xlsx ao servidor</strong>
+              <small>Transferindo planilha com acompanhamento em tempo real</small>
+            </div>
+          </div>
+          <div class="ai-step-item" data-ustep="1">
+            <span class="ai-step-icon">○</span>
+            <div>
+              <strong>2. Detectando layout e lendo contratações</strong>
+              <small>Identificando abas, modalidades, entregas e datas</small>
+            </div>
+          </div>
+          <div class="ai-step-item" data-ustep="2">
+            <span class="ai-step-icon">○</span>
+            <div>
+              <strong>3. Validando qualidade e consistência</strong>
+              <small>Checando prazos, riscos, valores e evolução</small>
+            </div>
+          </div>
+          <div class="ai-step-item" data-ustep="3">
+            <span class="ai-step-icon">○</span>
+            <div>
+              <strong>4. Atualizando base e painéis do sistema</strong>
+              <small>Indexação incremental em memória e recálculo de KPIs</small>
+            </div>
+          </div>
+        </div>
       </div>
+
       <div id="uploadStatusMsg" style="font-size:12.5px; margin-bottom:10px;"></div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
-        <button class="btn" id="btnCancelUpload">Cancelar</button>
+        <button class="btn" id="btnCancelUpload">Fechar</button>
         <button class="btn btn-primary" id="btnConfirmUpload">Importar e Atualizar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL RENOMEAR RÓTULO DA BASE -->
+  <div id="renameModalBackdrop" class="modal-backdrop">
+    <div class="modal-box" style="width:min(460px, 94vw);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="font-size:16px; color:var(--sidebar-bg); margin:0;">Alterar Rótulo da Base</h3>
+        <button class="drawer-close" id="btnCloseRename">×</button>
+      </div>
+      <div style="background:#f8fafc; border:1px solid var(--border-color); border-radius:8px; padding:10px 12px; margin-bottom:14px;">
+        <div style="font-size:11px; text-transform:uppercase; color:var(--text-muted); font-weight:700;">Documento Excel</div>
+        <div id="renameSourceFileText" style="font-size:12.5px; font-weight:600; color:var(--sidebar-bg); word-break:break-all; margin-top:2px;"></div>
+      </div>
+      <div class="sim-field" style="margin-bottom:12px;">
+        <label for="renameLabelInput">Novo Rótulo (como aparecerá nos filtros e painéis)</label>
+        <input type="text" id="renameLabelInput" placeholder="Ex: PGC 2022, PGC 2023, PCA 2026" />
+      </div>
+      <div id="renameStatusMsg" style="font-size:12.5px; margin-bottom:10px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn" id="btnCancelRename">Cancelar</button>
+        <button class="btn btn-primary" id="btnConfirmRename">Salvar Rótulo</button>
       </div>
     </div>
   </div>
@@ -798,6 +953,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

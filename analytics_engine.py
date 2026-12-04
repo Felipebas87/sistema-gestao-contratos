@@ -846,42 +846,146 @@ def simulate_schedule(
     }
 
 
-def compute_critical_processes(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _compute_delay_metrics(c: Dict[str, Any], ref_date: date) -> Tuple[int, int, str, int]:
     """
-    Lista todos os processos críticos prioritários do recorte (atrasados, interrompidos,
-    frustrados, desertos, suspensos ou classificados como risco Crítico), ordenados por criticidade e valor.
+    Separa 'Prazo Final Vencido' de 'Etapa Atrasada':
+    Retorna (final_deadline_overdue_days, stage_delay_days, delay_type, display_delay_days).
     """
-    critical = [
+    final_overdue = 0
+    if c.get("prazo_conclusao") and c["status"] != "Concluída":
+        try:
+            pz = date.fromisoformat(c["prazo_conclusao"])
+            if pz < ref_date:
+                diff = (ref_date - pz).days
+                if diff <= 2500:
+                    final_overdue = diff
+        except ValueError:
+            pass
+
+    stage_delays = [
+        abs(d["compliance_days"])
+        for d in c.get("deliveries", [])
+        if d.get("compliance_days") is not None and d["compliance_days"] < 0
+    ]
+    stage_delay = max(stage_delays) if stage_delays else 0
+
+    if final_overdue > 0:
+        delay_type = "Prazo Final Vencido"
+        display_days = final_overdue
+    elif stage_delay > 0 or c.get("cumprimento") == "Atrasada":
+        delay_type = "Etapa Atrasada"
+        display_days = stage_delay
+    else:
+        delay_type = "Sem Atraso"
+        display_days = 0
+
+    return final_overdue, stage_delay, delay_type, display_days
+
+
+def _compute_criticality_score(
+    c: Dict[str, Any],
+    delay_days: int,
+    delay_type: str,
+) -> int:
+    """
+    Índice de Criticidade (0 a 100):
+    - Nível de Risco (0-30 pts): Crítico=30, Alto=20, Moderado=10, Pequeno=4
+    - Dias de Atraso (0-30 pts): min(30, round(delay_days / 12)) + bônus 4 se Prazo Final Vencido
+    - Situação / Status (0-20 pts): Interrompida/Frustrada/Deserta=20, Suspensa=15, Em andamento atrasada=12, A iniciar=6
+    - Valor Anual (0-12 pts): escala logarítmica até >= R$ 20 mi = 12 pts
+    - Estagnação / Baixa Evolução (0-8 pts): proporcional a (100 - evolucao) quando não concluída
+    """
+    risk_pts = {"Crítico": 30, "Alto": 20, "Moderado": 10, "Pequeno": 4}.get(c.get("nivel_risco", ""), 4)
+
+    delay_pts = min(26.0, delay_days / 10.0) if delay_days > 0 else 0.0
+    if delay_type == "Prazo Final Vencido":
+        delay_pts = min(30.0, delay_pts + 4.0)
+
+    st = c.get("status", "")
+    if st in ("Interrompida", "Frustrada", "Deserta"):
+        status_pts = 20
+    elif st == "Suspensa":
+        status_pts = 15
+    elif c.get("cumprimento") == "Atrasada":
+        status_pts = 12
+    elif st == "A iniciar":
+        status_pts = 6
+    else:
+        status_pts = 0
+
+    val = max(0.0, float(c.get("valor_anual") or 0.0))
+    val_pts = min(12.0, math.log10(val + 1) * 1.65) if val > 0 else 0.0
+
+    evo = float(c.get("evolucao") or 0.0)
+    stagnation_pts = ((100.0 - min(100.0, evo)) / 100.0) * 8.0 if st != "Concluída" else 0.0
+
+    score = int(round(min(100.0, max(0.0, risk_pts + delay_pts + status_pts + val_pts + stagnation_pts))))
+    return score
+
+
+def compute_critical_processes(
+    contracts: List[Dict[str, Any]],
+    include_completed: bool = False,
+) -> Dict[str, Any]:
+    """
+    Lista processos críticos prioritários do recorte:
+    - Exclui 'Concluída' por padrão (include_completed=False)
+    - Deduplica por protocolo SEI entre planos, consolidando o valor por processo
+    - Separa 'Prazo Final Vencido' de 'Etapa Atrasada'
+    - Calcula Índice de Criticidade (0-100) e matrizes por Demandante e Responsável
+    """
+    ref_date = date.today()
+    raw_critical = [
         c for c in contracts
-        if c["cumprimento"] == "Atrasada"
-        or c["status"] in ("Interrompida", "Frustrada", "Deserta", "Suspensa")
-        or c["nivel_risco"] == "Crítico"
+        if (include_completed or c["status"] != "Concluída")
+        and (
+            c["cumprimento"] == "Atrasada"
+            or c["status"] in ("Interrompida", "Frustrada", "Deserta", "Suspensa")
+            or c["nivel_risco"] == "Crítico"
+        )
     ]
 
-    risk_rank = {"Crítico": 0, "Alto": 1, "Moderado": 2, "Pequeno": 3, "Não classificado": 4}
-    critical.sort(
-        key=lambda c: (
-            risk_rank.get(c["nivel_risco"], 4),
-            0 if c["cumprimento"] == "Atrasada" else 1,
-            -c["valor_anual"],
-        )
-    )
+    # Deduplicação por protocolo SEI normalizado
+    def _plan_priority(p_name: str) -> Tuple[int, str]:
+        m_yr = re.search(r"20\d{2}", p_name or "")
+        yr = int(m_yr.group(0)) if m_yr else 0
+        return (yr, p_name or "")
 
-    crit_risk_count = sum(1 for c in critical if c["nivel_risco"] == "Crítico")
-    delayed_count = sum(1 for c in critical if c["cumprimento"] == "Atrasada")
-    failed_susp_count = sum(1 for c in critical if c["status"] in ("Interrompida", "Frustrada", "Deserta", "Suspensa"))
-    total_val = sum(c["valor_anual"] for c in critical)
+    dedup_map: Dict[str, Dict[str, Any]] = {}
+    plans_per_key: Dict[str, List[str]] = defaultdict(list)
+    duplicates_removed = 0
 
-    items = [
-        {
+    for c in raw_critical:
+        sei_norm = re.sub(r"\s+", "", c.get("sei") or "").upper()
+        key = sei_norm if (sei_norm and not sei_norm.startswith("S/N-")) else c["uid"]
+        if c["plan"] not in plans_per_key[key]:
+            plans_per_key[key].append(c["plan"])
+        if key not in dedup_map:
+            dedup_map[key] = c
+        else:
+            duplicates_removed += 1
+            cur = dedup_map[key]
+            # Prefere o plano mais recente (ex: PCA 2026 sobre PGC 2024), ou maior evolução
+            if (_plan_priority(c["plan"]), c["evolucao"]) > (_plan_priority(cur["plan"]), cur["evolucao"]):
+                dedup_map[key] = c
+
+    items: List[Dict[str, Any]] = []
+    for key, c in dedup_map.items():
+        final_overdue, stage_delay, delay_type, display_days = _compute_delay_metrics(c, ref_date)
+        score = _compute_criticality_score(c, display_days, delay_type)
+        shared_plans = plans_per_key[key]
+        items.append({
             "uid": c["uid"],
             "plan": c["plan"],
+            "plans_shared": shared_plans,
+            "is_multiplan": len(shared_plans) > 1,
             "sei": c["sei"],
             "code": c["code"],
             "demandante": c["demandante"],
             "modalidade": c["modalidade"],
             "categoria": c["categoria"],
             "titulo": c["titulo"],
+            "objeto": c["objeto"],
             "valor_anual": c["valor_anual"],
             "prazo_conclusao": c["prazo_conclusao"],
             "status": c["status"],
@@ -892,17 +996,283 @@ def compute_critical_processes(contracts: List[Dict[str, Any]]) -> Dict[str, Any
             "proxima_entrega": c["proxima_entrega"],
             "responsavel_atual": c["responsavel_atual"],
             "observacoes": c["observacoes"],
-        }
-        for c in critical
-    ]
+            "final_deadline_overdue_days": final_overdue,
+            "stage_delay_days": stage_delay,
+            "delay_type": delay_type,
+            "delay_days": display_days,
+            "criticality_score": score,
+        })
+
+    items.sort(key=lambda x: (-x["criticality_score"], -x["delay_days"], -x["valor_anual"]))
+
+    # Matrizes de gargalo por unidade (Demandante e Responsável Atual)
+    def _build_unit_matrix(field: str) -> List[Dict[str, Any]]:
+        grp: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for it in items:
+            grp[it.get(field) or "Não definido"].append(it)
+        rows = []
+        for k, lst in grp.items():
+            delays = [x["delay_days"] for x in lst if x["delay_days"] > 0]
+            rows.append({
+                "name": k,
+                "count": len(lst),
+                "overdue_final_count": sum(1 for x in lst if x["delay_type"] == "Prazo Final Vencido"),
+                "stage_delayed_count": sum(1 for x in lst if x["delay_type"] == "Etapa Atrasada"),
+                "avg_delay_days": round(mean(delays), 1) if delays else 0.0,
+                "avg_score": round(mean(x["criticality_score"] for x in lst), 1),
+                "value": round(sum(x["valor_anual"] for x in lst), 2),
+            })
+        rows.sort(key=lambda x: (-x["count"], -x["value"]))
+        return rows
 
     return {
         "summary": {
             "total_critical": len(items),
-            "risk_critical_count": crit_risk_count,
-            "delayed_count": delayed_count,
-            "failed_suspended_count": failed_susp_count,
-            "total_value": round(total_val, 2),
+            "duplicates_removed": duplicates_removed,
+            "risk_critical_count": sum(1 for x in items if x["nivel_risco"] == "Crítico"),
+            "overdue_final_count": sum(1 for x in items if x["delay_type"] == "Prazo Final Vencido"),
+            "stage_delayed_count": sum(1 for x in items if x["delay_type"] == "Etapa Atrasada"),
+            "delayed_count": sum(1 for x in items if x["cumprimento"] == "Atrasada" or x["delay_type"] != "Sem Atraso"),
+            "failed_suspended_count": sum(1 for x in items if x["status"] in ("Interrompida", "Frustrada", "Deserta", "Suspensa")),
+            "avg_score": round(mean(x["criticality_score"] for x in items), 1) if items else 0.0,
+            "total_value": round(sum(x["valor_anual"] for x in items), 2),
         },
+        "by_demandante": _build_unit_matrix("demandante"),
+        "by_responsavel": _build_unit_matrix("responsavel_atual"),
         "items": items,
+    }
+
+
+def _classify_3_phase(artifact_name: str) -> str:
+    low_art = (artifact_name or "").lower()
+    if any(k in low_art for k in [
+        "contrato ou ata", "contrato ou arp", "termo aditivo assinado",
+        "inicialização do processo de prorrogação", "publicação de empenho",
+    ]) or re.match(r"^empenho\b", low_art) or "empenho emitido" in low_art or "empenho (dispensa" in low_art:
+        return "3. Gestão e Fiscalização do Contrato (Execução Contratual)"
+    if (
+        "edital" in low_art and "minuta" not in low_art
+    ) or any(k in low_art for k in [
+        "dispensa eletrônica", "relatório da fase", "relatório de licitação",
+        "regularidade do certame", "resultado do certame", "homologação",
+        "resultado publicado", "publicação do resultado",
+    ]):
+        return "2. Seleção do Fornecedor (Fase Externa)"
+    return "1. Planejamento da Contratação (Fase Interna)"
+
+
+def compute_process_map_view(
+    store: ContractStore,
+    filtered_contracts: List[Dict[str, Any]],
+    catalog_plan: Optional[str] = None,
+    catalog_modality: Optional[str] = None,
+    search_active: bool = False,
+    search_query: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Retorna o mapeamento BPMN:
+    - Se a busca corresponder diretamente a um protocolo SEI único (mesmo que outros processos o citem em Observações)
+      OU se o recorte filtrado identificar 1 único processo (SEI único), retorna mode='single_process'
+      com os dias reais passados em cada etapa, etapa atual pulsando (em andamento) ou onde parou/morreu.
+    - Caso contrário, retorna mode='aggregate' com o fluxo padrão da modalidade + médias históricas.
+    """
+    candidate_pool = filtered_contracts
+    if search_query and search_query.strip():
+        q_norm = re.sub(r"\s+", "", search_query).upper()
+        exact_matches = [
+            c for c in filtered_contracts
+            if re.sub(r"\s+", "", c.get("sei") or "").upper() == q_norm
+            or re.sub(r"\s+", "", c.get("code") or "").upper() == q_norm
+        ]
+        if exact_matches:
+            candidate_pool = exact_matches
+
+    unique_seis = {
+        re.sub(r"\s+", "", c.get("sei") or "").upper() or c["uid"]
+        for c in candidate_pool
+    }
+
+    if len(unique_seis) == 1 and len(candidate_pool) >= 1 and (search_active or len(candidate_pool) == 1):
+        # Se o mesmo SEI aparece em 2024 e 2026, prioriza o plano mais recente (ou o plano filtrado)
+        def _plan_prio(c: Dict[str, Any]) -> Tuple[int, int]:
+            m_yr = re.search(r"20\d{2}", c.get("plan") or "")
+            yr = int(m_yr.group(0)) if m_yr else 0
+            return (yr, len(c.get("deliveries") or []))
+
+        proc = sorted(candidate_pool, key=_plan_prio, reverse=True)[0]
+        deliveries = proc.get("deliveries") or []
+        status = proc.get("status", "")
+        is_stopped = status in ("Interrompida", "Frustrada", "Deserta", "Suspensa")
+        is_active = status in ("Em andamento", "A iniciar")
+        is_completed = status == "Concluída"
+
+        ref_date = date.today()
+        # Data de referência do plano (se for PGC 2024 encerrado, usa 2024-12-31 para processos parados/em andamento antigos não inflarem além do fechamento? Não, melhor usar data real ou última atualização do dataset)
+        ds_meta = store.datasets.get(proc["plan"], {})
+        ds_updated = ds_meta.get("last_updated")
+        if ds_updated:
+            try:
+                ref_date = date.fromisoformat(ds_updated)
+            except ValueError:
+                pass
+
+        # Encontrar índice da primeira etapa pendente (onde está ou onde parou)
+        first_pending_idx: Optional[int] = None
+        last_done_idx: Optional[int] = None
+        for idx, d in enumerate(deliveries):
+            if d.get("actual_date"):
+                last_done_idx = idx
+            elif first_pending_idx is None:
+                first_pending_idx = idx
+
+        # Se há 'proxima_entrega' nomeada, tentar casar com ela se for pendente
+        prox_low = (proc.get("proxima_entrega") or "").lower()
+        focus_idx: Optional[int] = None
+        if not is_completed and deliveries:
+            for idx, d in enumerate(deliveries):
+                if not d.get("actual_date") and d["artifact"].lower() in prox_low:
+                    focus_idx = idx
+                    break
+            if focus_idx is None:
+                if first_pending_idx is not None:
+                    focus_idx = first_pending_idx
+                elif last_done_idx is not None:
+                    focus_idx = last_done_idx
+                else:
+                    focus_idx = 0
+
+        prev_actual: Optional[date] = None
+        first_actual: Optional[date] = None
+        last_actual: Optional[date] = None
+        steps_out: List[Dict[str, Any]] = []
+        cum_std = 0
+
+        for idx, d in enumerate(deliveries):
+            std_d = d.get("standard_days") or 0
+            cum_std += std_d
+            act_str = d.get("actual_date")
+            plan_str = d.get("planned_date")
+            cump_d = d.get("compliance_days")
+            act_dt: Optional[date] = None
+            if act_str:
+                try:
+                    act_dt = date.fromisoformat(act_str)
+                except ValueError:
+                    act_dt = None
+
+            days_in_stage: Optional[int] = None
+            if act_dt is not None:
+                if first_actual is None:
+                    first_actual = act_dt
+                if last_actual is None or act_dt > last_actual:
+                    last_actual = act_dt
+                if prev_actual is not None:
+                    diff = (act_dt - prev_actual).days
+                    days_in_stage = max(0, diff) if diff <= 2500 else None
+                else:
+                    days_in_stage = 0
+                prev_actual = act_dt
+
+            # Determinar estado visual da etapa neste processo
+            if act_dt is not None:
+                stage_state = "done_delayed" if (cump_d is not None and cump_d < 0) else "done_on_time"
+            elif focus_idx is not None and idx == focus_idx:
+                if is_stopped:
+                    stage_state = "stopped_here"
+                elif is_active:
+                    stage_state = "current"
+                else:
+                    stage_state = "future"
+                # Calcular há quantos dias está parado nesta etapa (desde a última entrega realizada)
+                if prev_actual is not None and ref_date >= prev_actual:
+                    diff_wait = (ref_date - prev_actual).days
+                    if 0 <= diff_wait <= 2500:
+                        days_in_stage = diff_wait
+                elif plan_str:
+                    try:
+                        p_dt = date.fromisoformat(plan_str)
+                        if ref_date >= p_dt:
+                            diff_wait = (ref_date - p_dt).days
+                            if 0 <= diff_wait <= 2500:
+                                days_in_stage = diff_wait
+                    except ValueError:
+                        pass
+            else:
+                stage_state = "future"
+
+            steps_out.append({
+                "sequence": idx + 1,
+                "id": d["id"],
+                "code": d["code"],
+                "canonical_code": d.get("canonical_code", d["code"]),
+                "artifact": d["artifact"],
+                "responsible": d["responsible"],
+                "macro_phase": d["macro_phase"],
+                "lifecycle_phase": _classify_3_phase(d["artifact"]),
+                "standard_days": std_d,
+                "cumulative_days": cum_std,
+                "planned_date": plan_str,
+                "actual_date": act_str,
+                "compliance_days": cump_d,
+                "days_in_stage": days_in_stage,
+                "stage_state": stage_state,
+                "note": d.get("note", ""),
+            })
+
+        total_elapsed = None
+        if first_actual is not None:
+            end_ref = last_actual if is_completed and last_actual else ref_date
+            diff_tot = (end_ref - first_actual).days
+            if 0 <= diff_tot <= 3000:
+                total_elapsed = diff_tot
+
+        return {
+            "mode": "single_process",
+            "plan_catalog": proc["plan"],
+            "available_plans": list(store.datasets.keys()),
+            "available_modalities": list(store.datasets.get(proc["plan"], {}).get("modality_flows", {}).keys()),
+            "selected_modality": proc["modalidade"],
+            "total_steps": len(steps_out),
+            "total_standard_bdays": cum_std,
+            "process": {
+                "uid": proc["uid"],
+                "plan": proc["plan"],
+                "sei": proc["sei"],
+                "code": proc["code"],
+                "demandante": proc["demandante"],
+                "modalidade": proc["modalidade"],
+                "categoria": proc["categoria"],
+                "titulo": proc["titulo"],
+                "objeto": proc["objeto"],
+                "status": status,
+                "cumprimento": proc["cumprimento"],
+                "nivel_risco": proc["nivel_risco"],
+                "valor_anual": proc["valor_anual"],
+                "prazo_conclusao": proc["prazo_conclusao"],
+                "evolucao": proc["evolucao"],
+                "proxima_entrega": proc["proxima_entrega"],
+                "responsavel_atual": proc["responsavel_atual"],
+                "deliveries_done": proc["deliveries_done"],
+                "deliveries_total": proc["deliveries_total"],
+                "total_elapsed_days": total_elapsed,
+                "ref_date": ref_date.isoformat(),
+                "focus_step_index": focus_idx,
+                "is_stopped": is_stopped,
+                "is_active": is_active,
+                "is_completed": is_completed,
+                "observacoes": proc["observacoes"],
+            },
+            "steps": steps_out,
+        }
+
+    # Modo agregado padrão (visão geral da modalidade)
+    agg = compute_documentation_and_flow(
+        store,
+        filtered_contracts,
+        plan=catalog_plan,
+        modalidade=catalog_modality,
+    )
+    return {
+        "mode": "aggregate",
+        **agg,
     }

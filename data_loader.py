@@ -4,6 +4,7 @@ Suporta carregamento automático da pasta data/ e importação de novas planilha
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import warnings
@@ -40,6 +41,103 @@ def classify_macro_phase(artifact_name: str, delivery_order: int = 0) -> str:
     if delivery_order <= 33:
         return "5. Licitação & Certame"
     return "6. Formalização & Publicação"
+
+
+def canonicalize_stage_code(artifact_name: str, fallback_id: int = 0) -> str:
+    """
+    Padroniza a numeração de entregas entre PGC 2024 (E1..E37) e PCA 2026 (Entrega 00..48)
+    para permitir comparação direta de gargalos entre planos diferentes.
+    """
+    low = (artifact_name or "").lower()
+    if "inicialização da contratação" in low:
+        return "STD-00"
+    if "oficialização da demanda" in low or "dod" in low:
+        if "análise" in low:
+            return "STD-02"
+        if "ajustad" in low or "corrigid" in low:
+            return "STD-03"
+        if "valida" in low:
+            return "STD-04"
+        return "STD-01"
+    if "equipe de planejamento" in low:
+        return "STD-05"
+    if "estudo técnico preliminar" in low or "etp" in low:
+        if "análise" in low:
+            return "STD-07"
+        if "corrigid" in low or "ajustad" in low:
+            return "STD-08"
+        if "valida" in low or "final" in low:
+            return "STD-09"
+        if "ratific" in low or "aprovad" in low:
+            return "STD-10"
+        return "STD-06"
+    if "termo de referência" in low or "projeto básico" in low or " tr" in low or "tr " in low:
+        if "análise" in low:
+            return "STD-12"
+        if "ajustad" in low or "corrigid" in low:
+            return "STD-13"
+        if "valida" in low:
+            return "STD-14"
+        return "STD-11"
+    if "pesquisa de preço" in low:
+        if "análise" in low or "valida" in low:
+            return "STD-16"
+        if "ajustad" in low:
+            return "STD-17"
+        return "STD-15"
+    if "disponibilidade orçamentária" in low:
+        return "STD-19"
+    if "estimativa de despesa" in low or "estimativa de preço" in low:
+        return "STD-20"
+    if "autorização de despesa" in low:
+        return "STD-21"
+    if "pré-empenho" in low:
+        return "STD-22"
+    if "dispensa eletrônica" in low:
+        return "STD-23"
+    if "irp" in low or "intenção de registro" in low:
+        return "STD-24"
+    if "minuta" in low:
+        if "ajustad" in low or "corrigid" in low or "final" in low:
+            return "STD-29"
+        return "STD-25"
+    if "parecer" in low and ("minuta" in low or "processo" in low or "aprovação" in low):
+        return "STD-27"
+    if "considerações jurídicas" in low:
+        return "STD-28"
+    if "edital" in low:
+        if "assinad" in low:
+            return "STD-32"
+        if "publicad" in low:
+            return "STD-33"
+        return "STD-31"
+    if "relatório" in low and ("licitação" in low or "aceitação" in low or "lances" in low):
+        return "STD-34"
+    if "regularidade do certame" in low:
+        return "STD-35"
+    if "homologação" in low:
+        return "STD-36"
+    if "resultado" in low and ("certame" in low or "publicad" in low or "publicação" in low):
+        return "STD-37"
+    if "empenho" in low and "publicação" not in low:
+        return "STD-38"
+    if "contrato" in low or "ata de registro" in low or "arp" in low:
+        if "assinad" in low:
+            return "STD-40"
+        if "publicad" in low or "publicação" in low:
+            return "STD-41"
+        return "STD-39"
+    if "prorrogação" in low:
+        return "STD-42"
+    if "manifestação do fiscal" in low:
+        return "STD-43"
+    if "manifestação da empresa" in low:
+        return "STD-44"
+    if "vantajosidade" in low:
+        return "STD-45"
+    if "termo aditivo" in low:
+        return "STD-46"
+    return f"STD-{fallback_id:02d}"
 
 
 def parse_currency(val: Any) -> float:
@@ -226,6 +324,7 @@ def load_pgc_2024(filepath: Path, plan_label: str = "PGC 2024") -> Dict[str, Any
                 stage_catalog[eid] = {
                     "id": eid,
                     "code": f"E{eid}",
+                    "canonical_code": canonicalize_stage_code(prod, eid),
                     "artifact": prod,
                     "responsible": resp,
                     "recipient": dest,
@@ -340,6 +439,7 @@ def load_pgc_2024(filepath: Path, plan_label: str = "PGC 2024") -> Dict[str, Any
             deliveries.append({
                 "id": eid,
                 "code": f"E{eid}",
+                "canonical_code": canonicalize_stage_code(artifact, eid),
                 "artifact": artifact,
                 "responsible": resp,
                 "macro_phase": classify_macro_phase(artifact, eid),
@@ -468,6 +568,7 @@ def load_cronograma_2026(filepath: Path, plan_label: str = "PCA 2026") -> Dict[s
                 st_obj = {
                     "id": eid,
                     "code": f"E{eid:02d}",
+                    "canonical_code": canonicalize_stage_code(art, eid),
                     "artifact": art,
                     "responsible": resp,
                     "recipient": "",
@@ -578,6 +679,7 @@ def load_cronograma_2026(filepath: Path, plan_label: str = "PCA 2026") -> Dict[s
             deliveries.append({
                 "id": b,
                 "code": f"E{b:02d}",
+                "canonical_code": canonicalize_stage_code(art, b),
                 "artifact": art,
                 "responsible": resp,
                 "macro_phase": classify_macro_phase(art, b),
@@ -688,18 +790,79 @@ def load_cronograma_2026(filepath: Path, plan_label: str = "PCA 2026") -> Dict[s
     }
 
 
+def validate_workbook_data(ds: Dict[str, Any]) -> Dict[str, Any]:
+    """Valida qualidade dos dados importados (prazos implausíveis, risco vazio, valor zerado, evolução 100% sem conclusão)."""
+    contracts = ds.get("contracts", [])
+    if not contracts:
+        raise ValueError("A planilha não possui registros de contratações válidos para importação.")
+
+    implausible_dates = 0
+    empty_risk = 0
+    zero_value = 0
+    inconsistent_100 = 0
+
+    for c in contracts:
+        pz = c.get("prazo_conclusao")
+        if pz:
+            try:
+                yr = int(pz[:4])
+                if yr < 2018 or yr > 2035:
+                    implausible_dates += 1
+            except ValueError:
+                implausible_dates += 1
+        if not c.get("nivel_risco") or c.get("nivel_risco") == "Não classificado":
+            empty_risk += 1
+        if (c.get("valor_anual") or 0) <= 0:
+            zero_value += 1
+        if (c.get("evolucao") or 0) >= 100.0 and c.get("status") != "Concluída":
+            inconsistent_100 += 1
+
+    issues = []
+    if implausible_dates:
+        issues.append(f"{implausible_dates} registro(s) com prazo de conclusão implausível (<2018 ou >2035)")
+    if empty_risk:
+        issues.append(f"{empty_risk} registro(s) com nível de risco não classificado")
+    if zero_value:
+        issues.append(f"{zero_value} registro(s) com valor anual zerado ou ausente")
+    if inconsistent_100:
+        issues.append(f"{inconsistent_100} registro(s) com evolução 100% sem status 'Concluída'")
+
+    return {
+        "total_checked": len(contracts),
+        "implausible_dates": implausible_dates,
+        "empty_risk": empty_risk,
+        "zero_value": zero_value,
+        "inconsistent_100": inconsistent_100,
+        "issues": issues,
+        "has_warnings": len(issues) > 0,
+    }
+
+
 def detect_and_load_workbook(filepath: Path, custom_plan_label: Optional[str] = None) -> Dict[str, Any]:
     """Detecta automaticamente o layout da planilha (.xlsx) e carrega os dados normalizados."""
     wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
     sheets = wb.sheetnames
     wb.close()
 
+    m_year = re.search(r"(20\d{2})", filepath.name)
+    yr_str = m_year.group(1) if m_year else ""
+
     if "CONTRATAÇÕES" in sheets:
-        label = custom_plan_label or ("PGC 2024" if "2024" in filepath.name else filepath.stem[:24])
+        label = custom_plan_label or (f"PGC {yr_str}" if yr_str else filepath.stem[:24])
         return load_pgc_2024(filepath, plan_label=label)
     if "Contratações" in sheets:
-        label = custom_plan_label or ("PCA 2026" if "2026" in filepath.name else filepath.stem[:24])
+        label = custom_plan_label or (f"PCA {yr_str}" if yr_str else filepath.stem[:24])
         return load_cronograma_2026(filepath, plan_label=label)
+
+    # Detecção flexível (ex: planilhas 2022/2023 com variação de maiúsculas/espaços)
+    for s in sheets:
+        s_clean = s.strip().lower()
+        if "contrata" in s_clean and "plano anual" not in s_clean:
+            if s.isupper():
+                label = custom_plan_label or (f"PGC {yr_str}" if yr_str else filepath.stem[:24])
+                return load_pgc_2024(filepath, plan_label=label)
+            label = custom_plan_label or (f"PCA {yr_str}" if yr_str else filepath.stem[:24])
+            return load_cronograma_2026(filepath, plan_label=label)
 
     raise ValueError(
         f"Formato de planilha não reconhecido em '{filepath.name}'. "
@@ -712,11 +875,70 @@ class ContractStore:
 
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
+        self.labels_file = data_dir / "plan_labels.json"
+        self.custom_labels: Dict[str, str] = self._load_custom_labels()
         self.datasets: Dict[str, Dict[str, Any]] = {}
         self.all_contracts: List[Dict[str, Any]] = []
         self.holidays: set[str] = set()
         self.unit_names: Dict[str, str] = {}
         self.reload()
+
+    def _load_custom_labels(self) -> Dict[str, str]:
+        if self.labels_file.exists():
+            try:
+                data = json.loads(self.labels_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return {str(k): str(v) for k, v in data.items() if v}
+            except Exception:
+                pass
+        return {}
+
+    def _save_custom_labels(self) -> None:
+        try:
+            self.labels_file.write_text(
+                json.dumps(self.custom_labels, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def rename_plan(self, source_file: str, new_label: str) -> Dict[str, Any]:
+        lbl = new_label.strip()
+        if not lbl:
+            raise ValueError("Informe um rótulo válido para a base.")
+        target_key = None
+        for k, ds in self.datasets.items():
+            if ds.get("source_file") == source_file:
+                target_key = k
+                break
+        if target_key is None:
+            raise ValueError(f"Base '{source_file}' não encontrada.")
+
+        ds = self.datasets.pop(target_key)
+        final_key = lbl
+        if final_key in self.datasets:
+            final_key = f"{lbl} ({Path(source_file).stem[:8]})"
+        ds["plan"] = final_key
+        for c in ds["contracts"]:
+            c["plan"] = final_key
+        self.datasets[final_key] = ds
+        self.custom_labels[source_file] = final_key
+        self._save_custom_labels()
+        self._rebuild_index()
+        return {"source_file": source_file, "plan": final_key}
+
+    def _rebuild_index(self) -> None:
+        """Reconstrói listas consolidadas em memória a partir de self.datasets (sem reler Excel do disco)."""
+        self.all_contracts = []
+        self.holidays = set()
+        self.unit_names = {}
+        for ds in self.datasets.values():
+            self.all_contracts.extend(ds["contracts"])
+            self.holidays.update(ds.get("holidays", []))
+            self.unit_names.update(ds.get("unit_names", {}))
+        for c in self.all_contracts:
+            if c["demandante"] in self.unit_names:
+                c["demandante_full"] = self.unit_names[c["demandante"]]
 
     def reload(self) -> None:
         self.datasets = {}
@@ -729,42 +951,82 @@ class ContractStore:
 
         xlsx_files = sorted(self.data_dir.glob("*.xlsx"))
         for fp in xlsx_files:
-            if fp.name.startswith("~$"):
+            if fp.name.startswith("~$") or fp.name.startswith(".tmp_"):
                 continue
             try:
-                ds = detect_and_load_workbook(fp)
+                saved_lbl = self.custom_labels.get(fp.name)
+                ds = detect_and_load_workbook(fp, custom_plan_label=saved_lbl)
                 plan_key = ds["plan"]
-                # Evitar colisão de nomes de plano
                 if plan_key in self.datasets:
                     plan_key = f"{plan_key} ({fp.stem[:12]})"
                     ds["plan"] = plan_key
                     for c in ds["contracts"]:
                         c["plan"] = plan_key
                 self.datasets[plan_key] = ds
-                self.all_contracts.extend(ds["contracts"])
-                self.holidays.update(ds.get("holidays", []))
-                self.unit_names.update(ds.get("unit_names", {}))
             except Exception as exc:
                 print(f"[WARN] Falha ao carregar {fp.name}: {exc}")
 
-        # Preencher demandante_full também nos registros do PGC 2024 usando o dicionário do 2026
-        for c in self.all_contracts:
-            if c["demandante"] in self.unit_names:
-                c["demandante_full"] = self.unit_names[c["demandante"]]
+        self._rebuild_index()
 
-    def add_uploaded_file(self, filename: str, raw_bytes: bytes, custom_plan_label: Optional[str] = None) -> Dict[str, Any]:
+    def add_uploaded_file(
+        self,
+        filename: str,
+        raw_bytes: bytes,
+        custom_plan_label: Optional[str] = None,
+        strict: bool = False,
+    ) -> Dict[str, Any]:
         safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", filename)
         if not safe_name.lower().endswith(".xlsx"):
             raise ValueError("Envie um arquivo Excel (.xlsx).")
+
+        tmp_dest = self.data_dir / f".tmp_{safe_name}"
+        tmp_dest.write_bytes(raw_bytes)
+        try:
+            ds = detect_and_load_workbook(tmp_dest, custom_plan_label=custom_plan_label)
+            validation = validate_workbook_data(ds)
+            if strict and validation["has_warnings"]:
+                raise ValueError(
+                    "Importação bloqueada pela validação estrita antes de gravar: "
+                    + "; ".join(validation["issues"])
+                )
+        except Exception:
+            if tmp_dest.exists():
+                tmp_dest.unlink(missing_ok=True)
+            raise
+
         dest = self.data_dir / safe_name
-        dest.write_bytes(raw_bytes)
-        ds = detect_and_load_workbook(dest, custom_plan_label=custom_plan_label)
-        self.reload()
+        tmp_dest.replace(dest)
+        ds["source_file"] = safe_name
+
+        # Atualização incremental em memória (evita reler todas as planilhas existentes)
+        plan_key = ds["plan"]
+        # Se já existe um dataset originado do mesmo arquivo, substitui
+        for existing_k, existing_ds in list(self.datasets.items()):
+            if existing_ds.get("source_file") == safe_name:
+                del self.datasets[existing_k]
+                break
+        if plan_key in self.datasets:
+            plan_key = f"{plan_key} ({dest.stem[:10]})"
+            ds["plan"] = plan_key
+            for c in ds["contracts"]:
+                c["plan"] = plan_key
+
+        # Garantir UIDs únicos para o novo plano
+        plan_slug = re.sub(r"[^A-Za-z0-9]", "", plan_key).upper() or "PLAN"
+        for idx, c in enumerate(ds["contracts"], start=1):
+            c["uid"] = f"{plan_slug}-{idx}"
+
+        self.datasets[plan_key] = ds
+        if custom_plan_label and custom_plan_label.strip():
+            self.custom_labels[safe_name] = plan_key
+            self._save_custom_labels()
+        self._rebuild_index()
         return {
             "plan": ds["plan"],
             "source_file": safe_name,
             "contracts_loaded": len(ds["contracts"]),
             "last_updated": ds["last_updated"],
+            "validation": validation,
         }
 
     def get_summary_meta(self) -> Dict[str, Any]:

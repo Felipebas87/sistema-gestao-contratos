@@ -1328,6 +1328,43 @@ tr.row-na td { background-color: #f8fafc; }
   padding: 14px 16px;
 }
 
+.bpmn-single-banner {
+  background: linear-gradient(135deg, #133c44 0%, #145c59 100%);
+  color: #ffffff;
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.bpmn-single-banner.stopped {
+  background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%);
+}
+
+@keyframes bpmnPulseRing {
+  0% { stroke-opacity: 0.95; stroke-width: 3px; }
+  50% { stroke-opacity: 0.25; stroke-width: 10px; }
+  100% { stroke-opacity: 0.95; stroke-width: 3px; }
+}
+
+.bpmn-pulse-ring {
+  animation: bpmnPulseRing 1.5s ease-in-out infinite;
+}
+
+@keyframes bpmnPointerFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+.bpmn-pointer-float {
+  animation: bpmnPointerFloat 1.2s ease-in-out infinite;
+}
+
 @media (max-width: 1120px) {
   .grid-3, .grid-2, .grid-12-7-5 { grid-template-columns: 1fr; }
 }
