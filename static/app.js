@@ -215,24 +215,36 @@ function renderChart(id, config) {
   state.charts[id] = new Chart(canvas.getContext("2d"), config);
 }
 
-/* ---------- Filters & Meta ---------- */
+/* ---------- Filters & Meta (Correlacionados + Ordem Temporal / Grau) ---------- */
+let _metaReqSeq = 0;
+
 function populateSelect(id, options, currentValue, includeAll = true) {
   const el = document.getElementById(id);
-  const opts = includeAll ? ["Todos", ...options.filter((x) => x !== "Todos")] : options;
+  const rawOpts = options || [];
+  const cleanOpts = rawOpts.filter((x) => x !== "Todos");
+  const hasAll = includeAll || rawOpts.includes("Todos");
+  const opts = includeAll ? ["Todos", ...cleanOpts] : (rawOpts.length ? rawOpts : ["Todos"]);
+  const hasSingleMatch = hasAll && cleanOpts.length === 1 && currentValue === "Todos";
   el.innerHTML = opts
-    .map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o === "Todos" ? "Tudo" : o)}</option>`)
+    .map((o) => {
+      if (o === "Todos") {
+        const lbl = hasSingleMatch ? `Tudo (1: ${cleanOpts[0]})` : "Tudo";
+        return `<option value="Todos">${escapeHtml(lbl)}</option>`;
+      }
+      return `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`;
+    })
     .join("");
   el.value = opts.includes(currentValue) ? currentValue : opts[0];
 }
 
 async function loadMeta(preserveFilters = false) {
-  const q = state.filters.plan && state.filters.plan !== "Todos"
-    ? `?plan=${encodeURIComponent(state.filters.plan)}`
-    : "";
-  const meta = await apiGet(`/api/meta${q}`);
+  const reqId = ++_metaReqSeq;
+  const qs = preserveFilters ? buildQueryParams() : "";
+  const meta = await apiGet(`/api/meta${qs ? "?" + qs : ""}`);
+  if (reqId !== _metaReqSeq) return; // descarta resposta antiga em digitação rápida
   state.cache.meta = meta;
 
-  populateSelect("fPlan", meta.plans, state.filters.plan, false);
+  populateSelect("fPlan", meta.plans, preserveFilters ? state.filters.plan : "Todos", false);
   populateSelect("fDemandante", meta.demandantes, preserveFilters ? state.filters.demandante : "Todos");
   populateSelect("fModalidade", meta.modalidades, preserveFilters ? state.filters.modalidade : "Todos");
   populateSelect("fCategoria", meta.categorias, preserveFilters ? state.filters.categoria : "Todos");
@@ -241,7 +253,8 @@ async function loadMeta(preserveFilters = false) {
   populateSelect("fDeadline", meta.deadlines, preserveFilters ? state.filters.deadline_ym : "Todos");
   populateSelect("fRisco", meta.riscos, preserveFilters ? state.filters.risco : "Todos");
 
-  // Sync state with valid select values
+  // Sincronizar state com os valores válidos após correlação
+  state.filters.plan = $("#fPlan").value;
   state.filters.demandante = $("#fDemandante").value;
   state.filters.modalidade = $("#fModalidade").value;
   state.filters.categoria = $("#fCategoria").value;
@@ -363,8 +376,8 @@ window.clearSingleFilter = async function (key) {
     search: "#fSearch",
   };
   if (mapEl[key]) $(mapEl[key]).value = state.filters[key];
-  if (key === "plan") await loadMeta(true);
   state.tablePage = 1;
+  await loadMeta(true);
   await refreshAllViews();
 };
 
@@ -373,6 +386,7 @@ window.quickFilter = async function (key, val) {
   const mapEl = { demandante: "#fDemandante", modalidade: "#fModalidade", categoria: "#fCategoria" };
   if (mapEl[key]) $(mapEl[key]).value = state.filters[key];
   state.tablePage = 1;
+  await loadMeta(true);
   await refreshAllViews();
 };
 
@@ -803,6 +817,7 @@ window.openProcessInBpmn = async function (sei) {
   closeContractDrawer();
   state.filters.search = sei;
   $("#fSearch").value = sei;
+  await loadMeta(true);
   document.querySelector('#mainTabs .nav-tab[data-tab="process"]').click();
   await refreshAllViews();
 };
@@ -2437,16 +2452,16 @@ function wireEvents() {
     document.querySelector('#mainTabs .nav-tab[data-tab="ai"]').click();
   });
 
-  // Sidebar Filter Selects
-  const bindSelect = (elId, key, reloadMetaOnChange = false) => {
+  // Sidebar Filter Selects (todos correlacionados bidirecionalmente via /api/meta)
+  const bindSelect = (elId, key) => {
     $(elId).addEventListener("change", async (e) => {
       state.filters[key] = e.target.value;
       state.tablePage = 1;
-      if (reloadMetaOnChange) await loadMeta(true);
+      await loadMeta(true);
       await refreshAllViews();
     });
   };
-  bindSelect("#fPlan", "plan", true);
+  bindSelect("#fPlan", "plan");
   bindSelect("#fDemandante", "demandante");
   bindSelect("#fModalidade", "modalidade");
   bindSelect("#fCategoria", "categoria");
@@ -2455,13 +2470,14 @@ function wireEvents() {
   bindSelect("#fDeadline", "deadline_ym");
   bindSelect("#fRisco", "risco");
 
-  // Search debounce
+  // Search debounce (correlaciona todos os selects ao digitar SEI/objeto/observação)
   let searchTimer = null;
   $("#fSearch").addEventListener("input", (e) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {
       state.filters.search = e.target.value;
       state.tablePage = 1;
+      await loadMeta(true);
       await refreshAllViews();
     }, 280);
   });

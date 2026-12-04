@@ -85,9 +85,32 @@ def _apply_query_filters(
 
 
 @app.get("/api/meta")
-def api_meta(plan: Optional[str] = Query(default=None)):
+def api_meta(
+    plan: Optional[str] = Query(default=None),
+    demandante: Optional[str] = Query(default=None),
+    modalidade: Optional[str] = Query(default=None),
+    categoria: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    cumprimento: Optional[str] = Query(default=None),
+    deadline_ym: Optional[str] = Query(default=None),
+    fluxo: Optional[str] = Query(default=None),
+    risco: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+):
     return {
-        **get_filter_options(store, plan=plan),
+        **get_filter_options(
+            store,
+            plan=plan,
+            demandante=demandante,
+            modalidade=modalidade,
+            categoria=categoria,
+            status=status,
+            cumprimento=cumprimento,
+            deadline_ym=deadline_ym,
+            fluxo=fluxo,
+            risco=risco,
+            search=search,
+        ),
         "gemini_env_configured": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
     }
 

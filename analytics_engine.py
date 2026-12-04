@@ -70,22 +70,156 @@ def filter_contracts(
     return res
 
 
-def get_filter_options(store: ContractStore, plan: Optional[str] = None) -> Dict[str, Any]:
-    base = filter_contracts(store.all_contracts, plan=plan)
-    deadlines = sorted({c["deadline_ym"] for c in base if c["deadline_ym"] and c["deadline_ym"] != "Sem prazo"})
-    if any(c["deadline_ym"] == "Sem prazo" for c in base):
-        deadlines.append("Sem prazo")
+# Ordenações canônicas (temporal e por grau do menor para o maior)
+RISK_ORDER = {
+    "Pequeno": 1,
+    "Moderado": 2,
+    "Alto": 3,
+    "Crítico": 4,
+    "Prioritário": 5,
+    "Não classificado": 99,
+}
+
+STATUS_ORDER = {
+    "A iniciar": 1,
+    "Em andamento": 2,
+    "Concluída": 3,
+    "Suspensa": 4,
+    "Interrompida": 5,
+    "Deserta": 6,
+    "Frustrada": 7,
+    "Não informado": 99,
+}
+
+COMPLIANCE_ORDER = {
+    "Finalizada": 1,
+    "Em dia": 2,
+    "Atrasada": 3,
+    "Interrompida": 4,
+    "Deserta": 5,
+    "Frustrada": 6,
+    "Não se aplica": 98,
+    "Não se aplica (fluxo alt.)": 99,
+}
+
+MODALITY_ORDER = {
+    "Prorrogação de contrato": 1,
+    "Dispensa (apenas por NE)": 2,
+    "Dispensa (com contrato)": 3,
+    "Inexigibilidade": 4,
+    "Pregão eletrônico (padrão)": 5,
+    "Pregão eletrônico (SRP)": 6,
+    "Concorrência": 7,
+    "Outra": 99,
+}
+
+FLUXO_ORDER = {
+    "Fluxo padrão": 1,
+    "Fluxo alternativo": 2,
+}
+
+
+def _sort_plans_temporal(plan_names: Set[str], store: ContractStore) -> List[str]:
+    def _key(name: str) -> Tuple[int, str, str]:
+        m_yr = re.search(r"(20\d{2})", name)
+        yr = int(m_yr.group(1)) if m_yr else 9999
+        ds = store.datasets.get(name, {})
+        return (yr, ds.get("last_updated") or "9999-99-99", name.lower())
+
+    return sorted(plan_names, key=_key)
+
+
+def _sort_deadlines_temporal(values: Set[str]) -> List[str]:
+    dated = sorted(v for v in values if v and v != "Sem prazo")
+    if "Sem prazo" in values:
+        dated.append("Sem prazo")
+    return dated
+
+
+def _sort_by_degree(values: Set[str], rank_map: Dict[str, int]) -> List[str]:
+    return sorted(
+        (v for v in values if v),
+        key=lambda x: (rank_map.get(x, 50), x.lower()),
+    )
+
+
+def _sort_nominal(values: Set[str]) -> List[str]:
+    def _key(v: str) -> Tuple[int, str]:
+        low = v.lower()
+        is_missing = 1 if low in ("não informado", "não informada", "não definida", "não classificado") else 0
+        return (is_missing, low)
+
+    return sorted((v for v in values if v), key=_key)
+
+
+def get_filter_options(
+    store: ContractStore,
+    plan: Optional[str] = None,
+    demandante: Optional[str] = None,
+    modalidade: Optional[str] = None,
+    categoria: Optional[str] = None,
+    status: Optional[str] = None,
+    cumprimento: Optional[str] = None,
+    deadline_ym: Optional[str] = None,
+    fluxo: Optional[str] = None,
+    risco: Optional[str] = None,
+    search: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Retorna opções de filtros com:
+    1) Correlação bidirecional (leave-one-out): cada filtro exibe apenas valores compatíveis
+       com todos os demais filtros ativos (incluindo busca livre por SEI/objeto/observação).
+    2) Ordenação temporal (Planos, Ano|Mês Prazo) e por grau crescente (Risco, Status,
+       Cumprimento, Modalidade, Fluxo).
+    """
+    active = {
+        "plan": plan,
+        "demandante": demandante,
+        "modalidade": modalidade,
+        "categoria": categoria,
+        "status": status,
+        "cumprimento": cumprimento,
+        "deadline_ym": deadline_ym,
+        "fluxo": fluxo,
+        "risco": risco,
+        "search": search,
+    }
+
+    def _subset_excluding(exclude_key: str) -> List[Dict[str, Any]]:
+        kwargs = {k: (None if k == exclude_key else v) for k, v in active.items()}
+        return filter_contracts(store.all_contracts, **kwargs)
+
+    sub_plan = _subset_excluding("plan")
+    sub_dem = _subset_excluding("demandante")
+    sub_mod = _subset_excluding("modalidade")
+    sub_cat = _subset_excluding("categoria")
+    sub_st = _subset_excluding("status")
+    sub_cump = _subset_excluding("cumprimento")
+    sub_dl = _subset_excluding("deadline_ym")
+    sub_fluxo = _subset_excluding("fluxo")
+    sub_risco = _subset_excluding("risco")
+
+    # Planos disponíveis no recorte (ordem temporal); se não houver nenhum filtro ativo além de plan, inclui todos os datasets
+    has_other_filters = any(
+        v not in (None, "", "Todos") for k, v in active.items() if k != "plan"
+    )
+    if has_other_filters:
+        plan_set = {c["plan"] for c in sub_plan if c.get("plan")}
+    else:
+        plan_set = set(store.datasets.keys())
+
+    plans_ordered = _sort_plans_temporal(plan_set, store)
 
     return {
-        "plans": ["Todos"] + list(store.datasets.keys()),
-        "demandantes": sorted({c["demandante"] for c in base if c["demandante"]}),
-        "modalidades": sorted({c["modalidade"] for c in base if c["modalidade"]}),
-        "categorias": sorted({c["categoria"] for c in base if c["categoria"]}),
-        "statuses": sorted({c["status"] for c in base if c["status"]}),
-        "cumprimentos": sorted({c["cumprimento"] for c in base if c["cumprimento"]}),
-        "deadlines": deadlines,
-        "fluxos": sorted({c["fluxo"] for c in base if c["fluxo"]}),
-        "riscos": ["Crítico", "Alto", "Moderado", "Pequeno", "Não classificado"],
+        "plans": ["Todos"] + plans_ordered,
+        "demandantes": _sort_nominal({c["demandante"] for c in sub_dem if c.get("demandante")}),
+        "modalidades": _sort_by_degree({c["modalidade"] for c in sub_mod if c.get("modalidade")}, MODALITY_ORDER),
+        "categorias": _sort_nominal({c["categoria"] for c in sub_cat if c.get("categoria")}),
+        "statuses": _sort_by_degree({c["status"] for c in sub_st if c.get("status")}, STATUS_ORDER),
+        "cumprimentos": _sort_by_degree({c["cumprimento"] for c in sub_cump if c.get("cumprimento")}, COMPLIANCE_ORDER),
+        "deadlines": _sort_deadlines_temporal({c["deadline_ym"] for c in sub_dl if c.get("deadline_ym")}),
+        "fluxos": _sort_by_degree({c["fluxo"] for c in sub_fluxo if c.get("fluxo")}, FLUXO_ORDER),
+        "riscos": _sort_by_degree({c["nivel_risco"] for c in sub_risco if c.get("nivel_risco")}, RISK_ORDER),
         "meta": store.get_summary_meta(),
     }
 
@@ -636,7 +770,7 @@ def compute_documentation_and_flow(
     ds = store.datasets.get(chosen_plan, {}) if chosen_plan else {}
     flows = ds.get("modality_flows", {})
 
-    available_modalities = list(flows.keys())
+    available_modalities = _sort_by_degree(set(flows.keys()), MODALITY_ORDER)
     selected_mod = modalidade if (modalidade and modalidade in flows) else (available_modalities[0] if available_modalities else None)
     steps = flows.get(selected_mod, []) if selected_mod else []
 
@@ -722,7 +856,7 @@ def compute_documentation_and_flow(
     total_std_days = steps[-1]["cumulative_days"] if steps else 0
     return {
         "plan_catalog": chosen_plan,
-        "available_plans": list(store.datasets.keys()),
+        "available_plans": _sort_plans_temporal(set(store.datasets.keys()), store),
         "available_modalities": available_modalities,
         "selected_modality": selected_mod,
         "total_steps": len(enriched_steps),
@@ -1229,8 +1363,11 @@ def compute_process_map_view(
         return {
             "mode": "single_process",
             "plan_catalog": proc["plan"],
-            "available_plans": list(store.datasets.keys()),
-            "available_modalities": list(store.datasets.get(proc["plan"], {}).get("modality_flows", {}).keys()),
+            "available_plans": _sort_plans_temporal(set(store.datasets.keys()), store),
+            "available_modalities": _sort_by_degree(
+                set(store.datasets.get(proc["plan"], {}).get("modality_flows", {}).keys()),
+                MODALITY_ORDER,
+            ),
             "selected_modality": proc["modalidade"],
             "total_steps": len(steps_out),
             "total_standard_bdays": cum_std,

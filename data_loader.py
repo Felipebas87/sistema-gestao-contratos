@@ -1091,6 +1091,13 @@ class ContractStore:
         }
 
     def get_summary_meta(self) -> Dict[str, Any]:
+        def _plan_sort_key(item: Tuple[str, Dict[str, Any]]) -> Tuple[int, str, str]:
+            name, ds = item
+            m_yr = re.search(r"(20\d{2})", name)
+            yr = int(m_yr.group(1)) if m_yr else 9999
+            return (yr, ds.get("last_updated") or "9999-99-99", name.lower())
+
+        ordered = sorted(self.datasets.items(), key=_plan_sort_key)
         return {
             "plans": [
                 {
@@ -1099,7 +1106,7 @@ class ContractStore:
                     "last_updated": v["last_updated"],
                     "count": len(v["contracts"]),
                 }
-                for k, v in self.datasets.items()
+                for k, v in ordered
             ],
             "total_contracts": len(self.all_contracts),
             "holidays_count": len(self.holidays),
