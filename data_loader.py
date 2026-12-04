@@ -367,6 +367,11 @@ def load_pgc_2024(filepath: Path, plan_label: str = "PGC 2024") -> Dict[str, Any
         last_updated = parse_date(first_row[1])
 
     contracts: List[Dict[str, Any]] = []
+    plan_slug = re.sub(r"[^A-Za-z0-9]", "", plan_label).upper() or "PGC"
+    header_row = next(ws.iter_rows(min_row=6, max_row=6, values_only=True), ())
+    col6_hdr = clean_str(header_row[6]).lower() if len(header_row) > 6 else ""
+    has_codigo_pca = ("código" in col6_hdr or "codigo" in col6_hdr or "pca" in col6_hdr) and "anterior" not in col6_hdr
+
     for row_idx, r in enumerate(ws.iter_rows(min_row=7, values_only=True), start=7):
         if len(r) < 18:
             continue
@@ -380,7 +385,7 @@ def load_pgc_2024(filepath: Path, plan_label: str = "PGC 2024") -> Dict[str, Any
         modalidade = normalize_modality(modalidade_raw)
         categoria = clean_str(r[3]) or "Não informada"
         valor = parse_currency(r[5])
-        codigo_pca = clean_str(r[6])
+        codigo_pca = clean_str(r[6]) if has_codigo_pca else ""
         contrato_ant = clean_str(r[7])
         prazo_conclusao = parse_date(r[8])
         observacoes = clean_str(r[9])
@@ -487,10 +492,10 @@ def load_pgc_2024(filepath: Path, plan_label: str = "PGC 2024") -> Dict[str, Any
         deadline_ym = prazo_conclusao[:7] if prazo_conclusao else "Sem prazo"
 
         contracts.append({
-            "uid": f"PGC2024-{row_idx}",
+            "uid": f"{plan_slug}-{row_idx}",
             "plan": plan_label,
             "sei": sei or f"S/N-{row_idx}",
-            "code": codigo_pca or f"PGC24-{row_idx}",
+            "code": codigo_pca or f"{plan_slug}-{row_idx}",
             "demandante": demandante,
             "demandante_full": demandante,
             "sub_unit": "",
@@ -615,42 +620,78 @@ def load_cronograma_2026(filepath: Path, plan_label: str = "PCA 2026") -> Dict[s
     if first_row and len(first_row) > 2:
         last_updated = parse_date(first_row[2])
 
+    # Mapeamento dinâmico de colunas pelo cabeçalho da linha 2 (suporta PCA 2025 com Código Orçamentário e PCA 2026)
+    hdr_row = next(ws.iter_rows(min_row=2, max_row=2, values_only=True), ())
+    hdr_norm = [re.sub(r"\s+", " ", clean_str(h)).rstrip("*").strip().lower() for h in hdr_row]
+
+    def _find_col(prefixes: Tuple[str, ...], default_idx: int) -> int:
+        for idx, h in enumerate(hdr_norm):
+            if any(h == p or h.startswith(p) for p in prefixes):
+                return idx
+        return default_idx
+
+    c_codigo = _find_col(("código do item", "codigo do item"), 0)
+    c_sei = _find_col(("nº sei", "no sei", "protocolo sei"), 1)
+    c_dem = _find_col(("unidade requisitante",), 2)
+    c_sub = _find_col(("unidade de negócio subordinada",), 3)
+    c_cat = _find_col(("categoria do objeto",), 5)
+    c_tit = _find_col(("título do objeto", "titulo do objeto"), 6)
+    c_ct_atual = _find_col(("n° do contrato atual", "nº do contrato atual"), 7)
+    c_obj = _find_col(("descrição do objeto", "descricao do objeto"), 9)
+    c_just = _find_col(("justificativa",), 10)
+    c_obj_est = _find_col(("objetivo estratégico", "objetivo estrategico"), 11)
+    c_obs = _find_col(("observação", "observacao"), 12)
+    c_prio = _find_col(("prioridade",), 13)
+    c_val_anual = _find_col(("valor anual estimado",), 14)
+    c_val_total = _find_col(("valor total estimado",), 15)
+    c_prazo = _find_col(("data de conclusão planejada",), 16)
+    c_mod = _find_col(("modalidade",), 19)
+    c_status = _find_col(("status",), 20)
+    c_tipo = _find_col(("tipo de demanda",), 22)
+    c_cump = _find_col(("cumprimento do cronograma",), 23)
+    c_dias = _find_col(("dias úteis para a data de conclusão",), 25)
+    c_ent_atual = _find_col(("entrega atual",), 26)
+    c_art_atual = _find_col(("artefato da entrega atual",), 27)
+    c_cump_atual = _find_col(("cumprimento do prazo na entrega atual",), 28)
+    art00_idx = _find_col(("artefato 00",), 31)
+
+    plan_slug = re.sub(r"[^A-Za-z0-9]", "", plan_label).upper() or "PCA"
     contracts: List[Dict[str, Any]] = []
     for row_idx, r in enumerate(ws.iter_rows(min_row=3, values_only=True), start=3):
-        if len(r) < 31:
+        if len(r) <= art00_idx:
             continue
-        codigo = clean_str(r[0])
-        sei = clean_str(r[1])
-        objeto = clean_str(r[9])
-        titulo = clean_str(r[6])
+        codigo = clean_str(r[c_codigo])
+        sei = clean_str(r[c_sei])
+        objeto = clean_str(r[c_obj])
+        titulo = clean_str(r[c_tit])
         if not codigo and not sei and not objeto:
             continue
 
-        demandante = clean_str(r[2]) or "Não informado"
-        sub_unit = clean_str(r[3])
-        categoria = clean_str(r[5]) or "Não informada"
-        contrato_atual = clean_str(r[7])
-        justificativa = clean_str(r[10])
-        obj_estrategico = clean_str(r[11])
-        observacoes = clean_str(r[12])
-        prioridade = clean_str(r[13]) or "Não definida"
-        valor_anual = parse_currency(r[14])
-        valor_total = parse_currency(r[15]) or valor_anual
-        prazo_conclusao = parse_date(r[16])
-        modalidade = normalize_modality(clean_str(r[19]))
-        status = normalize_status(clean_str(r[20]))
-        tipo_demanda = clean_str(r[22]) or ("Prorrogação" if "Prorrogação" in modalidade else "Nova contratação")
-        cumprimento = normalize_compliance(clean_str(r[23]), status)
-        dias_para_conclusao = int(round(r[25])) if isinstance(r[25], (int, float)) else None
-        entrega_atual = clean_str(r[26])
-        artefato_atual = clean_str(r[27])
-        cump_atual = normalize_compliance(clean_str(r[28]), status)
+        demandante = clean_str(r[c_dem]) or "Não informado"
+        sub_unit = clean_str(r[c_sub])
+        categoria = clean_str(r[c_cat]) or "Não informada"
+        contrato_atual = clean_str(r[c_ct_atual])
+        justificativa = clean_str(r[c_just])
+        obj_estrategico = clean_str(r[c_obj_est])
+        observacoes = clean_str(r[c_obs])
+        prioridade = clean_str(r[c_prio]) or "Não definida"
+        valor_anual = parse_currency(r[c_val_anual])
+        valor_total = parse_currency(r[c_val_total]) or valor_anual
+        prazo_conclusao = parse_date(r[c_prazo])
+        modalidade = normalize_modality(clean_str(r[c_mod]))
+        status = normalize_status(clean_str(r[c_status]))
+        tipo_demanda = clean_str(r[c_tipo]) or ("Prorrogação" if "Prorrogação" in modalidade else "Nova contratação")
+        cumprimento = normalize_compliance(clean_str(r[c_cump]), status)
+        dias_para_conclusao = int(round(r[c_dias])) if isinstance(r[c_dias], (int, float)) else None
+        entrega_atual = clean_str(r[c_ent_atual])
+        artefato_atual = clean_str(r[c_art_atual])
+        cump_atual = normalize_compliance(clean_str(r[c_cump_atual]), status)
 
-        # Extrair blocos de entrega 00..37 (índice 31..372, 9 colunas por bloco)
+        # Extrair blocos de entrega 00..37 (9 colunas por bloco a partir de Artefato 00)
         deliveries: List[Dict[str, Any]] = []
         next_resp = ""
         for b in range(38):
-            base = 31 + b * 9
+            base = art00_idx + b * 9
             if base + 8 >= len(r):
                 break
             art = clean_str(r[base])
@@ -740,10 +781,10 @@ def load_cronograma_2026(filepath: Path, plan_label: str = "PCA 2026") -> Dict[s
         fluxo = "Fluxo padrão" if modalidade != "Outra" else "Fluxo alternativo"
 
         contracts.append({
-            "uid": f"PCA2026-{row_idx}",
+            "uid": f"{plan_slug}-{row_idx}",
             "plan": plan_label,
             "sei": sei or codigo or f"S/N-{row_idx}",
-            "code": codigo or f"PCA26-{row_idx}",
+            "code": codigo or f"{plan_slug}-{row_idx}",
             "demandante": demandante,
             "demandante_full": unit_names.get(demandante, demandante),
             "sub_unit": sub_unit,
@@ -842,32 +883,52 @@ def detect_and_load_workbook(filepath: Path, custom_plan_label: Optional[str] = 
     """Detecta automaticamente o layout da planilha (.xlsx) e carrega os dados normalizados."""
     wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
     sheets = wb.sheetnames
-    wb.close()
 
     m_year = re.search(r"(20\d{2})", filepath.name)
     yr_str = m_year.group(1) if m_year else ""
 
+    def _infer_year_from_sheet(sheet_name: str) -> str:
+        if yr_str:
+            return yr_str
+        try:
+            r1 = next(wb[sheet_name].iter_rows(min_row=1, max_row=1, values_only=True), ())
+            for cell in r1[3:10]:
+                if cell:
+                    m = re.search(r"(20\d{2})", str(cell))
+                    if m:
+                        return m.group(1)
+        except Exception:
+            pass
+        return ""
+
+    target_sheet = None
+    is_pgc = False
     if "CONTRATAÇÕES" in sheets:
-        label = custom_plan_label or (f"PGC {yr_str}" if yr_str else filepath.stem[:24])
+        target_sheet, is_pgc = "CONTRATAÇÕES", True
+    elif "Contratações" in sheets:
+        target_sheet, is_pgc = "Contratações", False
+    else:
+        for s in sheets:
+            s_clean = s.strip().lower()
+            if "contrata" in s_clean and "plano anual" not in s_clean:
+                target_sheet, is_pgc = s, s.isupper()
+                break
+
+    if not target_sheet:
+        wb.close()
+        raise ValueError(
+            f"Formato de planilha não reconhecido em '{filepath.name}'. "
+            f"Abas encontradas: {sheets}. Esperado 'CONTRATAÇÕES' (PGC) ou 'Contratações' (Cronograma PCA)."
+        )
+
+    inferred_yr = _infer_year_from_sheet(target_sheet)
+    wb.close()
+
+    if is_pgc:
+        label = custom_plan_label or (f"PGC {inferred_yr}" if inferred_yr else filepath.stem[:24])
         return load_pgc_2024(filepath, plan_label=label)
-    if "Contratações" in sheets:
-        label = custom_plan_label or (f"PCA {yr_str}" if yr_str else filepath.stem[:24])
-        return load_cronograma_2026(filepath, plan_label=label)
-
-    # Detecção flexível (ex: planilhas 2022/2023 com variação de maiúsculas/espaços)
-    for s in sheets:
-        s_clean = s.strip().lower()
-        if "contrata" in s_clean and "plano anual" not in s_clean:
-            if s.isupper():
-                label = custom_plan_label or (f"PGC {yr_str}" if yr_str else filepath.stem[:24])
-                return load_pgc_2024(filepath, plan_label=label)
-            label = custom_plan_label or (f"PCA {yr_str}" if yr_str else filepath.stem[:24])
-            return load_cronograma_2026(filepath, plan_label=label)
-
-    raise ValueError(
-        f"Formato de planilha não reconhecido em '{filepath.name}'. "
-        f"Abas encontradas: {sheets}. Esperado 'CONTRATAÇÕES' (PGC) ou 'Contratações' (Cronograma PCA)."
-    )
+    label = custom_plan_label or (f"PCA {inferred_yr}" if inferred_yr else filepath.stem[:24])
+    return load_cronograma_2026(filepath, plan_label=label)
 
 
 class ContractStore:
