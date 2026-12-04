@@ -50,6 +50,10 @@ app = FastAPI(
     version="1.0.0",
 )
 
+# Evita bug de telemetria nativa do FastAPI 0.140+ com opentelemetry-api desatualizado no Render
+if hasattr(app, "_native_telemetry"):
+    app._native_telemetry.enabled = lambda: False
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
