@@ -4,6 +4,8 @@ Suporta carregamento automático da pasta data/ e importação de novas planilha
 """
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import os
 import re
@@ -931,18 +933,64 @@ def detect_and_load_workbook(filepath: Path, custom_plan_label: Optional[str] = 
     return load_cronograma_2026(filepath, plan_label=label)
 
 
+ETL_CACHE_VERSION = 1
+
+
+def _file_signature(filepath: Path) -> str:
+    """Assinatura determinística (tamanho + SHA-256) estável entre máquinas e git clone."""
+    h = hashlib.sha256()
+    size = 0
+    with filepath.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            h.update(chunk)
+    return f"{size}:{h.hexdigest()}"
+
+
 class ContractStore:
-    """Repositório em memória carregado a partir da pasta data/."""
+    """Repositório em memória carregado a partir da pasta data/ com cache ETL pré-processado."""
 
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
         self.labels_file = data_dir / "plan_labels.json"
+        self.cache_file = data_dir / "etl_cache.json.gz"
         self.custom_labels: Dict[str, str] = self._load_custom_labels()
+        self._cache_entries: Dict[str, Dict[str, Any]] = {}
         self.datasets: Dict[str, Dict[str, Any]] = {}
         self.all_contracts: List[Dict[str, Any]] = []
         self.holidays: set[str] = set()
         self.unit_names: Dict[str, str] = {}
         self.reload()
+
+    def _load_etl_cache(self) -> Dict[str, Dict[str, Any]]:
+        if not self.cache_file.exists():
+            return {}
+        try:
+            with gzip.open(self.cache_file, "rt", encoding="utf-8") as gz:
+                payload = json.load(gz)
+            if isinstance(payload, dict) and payload.get("version") == ETL_CACHE_VERSION:
+                entries = payload.get("entries")
+                if isinstance(entries, dict):
+                    return entries
+        except Exception as exc:
+            print(f"[WARN] Falha ao ler cache ETL ({self.cache_file.name}): {exc}")
+        return {}
+
+    def _save_etl_cache(self) -> None:
+        try:
+            payload = {
+                "version": ETL_CACHE_VERSION,
+                "entries": self._cache_entries,
+            }
+            tmp_cache = self.data_dir / f".tmp_{self.cache_file.name}"
+            with gzip.open(tmp_cache, "wt", encoding="utf-8", compresslevel=6) as gz:
+                json.dump(payload, gz, ensure_ascii=False, separators=(",", ":"))
+            tmp_cache.replace(self.cache_file)
+        except Exception as exc:
+            print(f"[WARN] Falha ao gravar cache ETL: {exc}")
 
     def _load_custom_labels(self) -> Dict[str, str]:
         if self.labels_file.exists():
@@ -985,6 +1033,10 @@ class ContractStore:
         self.datasets[final_key] = ds
         self.custom_labels[source_file] = final_key
         self._save_custom_labels()
+        if source_file in self._cache_entries:
+            self._cache_entries[source_file]["custom_label"] = final_key
+            self._cache_entries[source_file]["dataset"] = ds
+            self._save_etl_cache()
         self._rebuild_index()
         return {"source_file": source_file, "plan": final_key}
 
@@ -1010,13 +1062,29 @@ class ContractStore:
         if not self.data_dir.exists():
             return
 
+        cached = self._load_etl_cache()
+        new_cache: Dict[str, Dict[str, Any]] = {}
+        cache_dirty = False
+
         xlsx_files = sorted(self.data_dir.glob("*.xlsx"))
         for fp in xlsx_files:
             if fp.name.startswith("~$") or fp.name.startswith(".tmp_"):
                 continue
             try:
                 saved_lbl = self.custom_labels.get(fp.name)
-                ds = detect_and_load_workbook(fp, custom_plan_label=saved_lbl)
+                sig = _file_signature(fp)
+                entry = cached.get(fp.name)
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("sig") == sig
+                    and entry.get("custom_label") == saved_lbl
+                    and isinstance(entry.get("dataset"), dict)
+                ):
+                    ds = entry["dataset"]
+                else:
+                    ds = detect_and_load_workbook(fp, custom_plan_label=saved_lbl)
+                    cache_dirty = True
+
                 plan_key = ds["plan"]
                 if plan_key in self.datasets:
                     plan_key = f"{plan_key} ({fp.stem[:12]})"
@@ -1024,8 +1092,19 @@ class ContractStore:
                     for c in ds["contracts"]:
                         c["plan"] = plan_key
                 self.datasets[plan_key] = ds
+                new_cache[fp.name] = {
+                    "sig": sig,
+                    "custom_label": saved_lbl,
+                    "dataset": ds,
+                }
             except Exception as exc:
                 print(f"[WARN] Falha ao carregar {fp.name}: {exc}")
+
+        if set(new_cache.keys()) != set(cached.keys()):
+            cache_dirty = True
+        self._cache_entries = new_cache
+        if cache_dirty and new_cache:
+            self._save_etl_cache()
 
         self._rebuild_index()
 
@@ -1081,6 +1160,12 @@ class ContractStore:
         if custom_plan_label and custom_plan_label.strip():
             self.custom_labels[safe_name] = plan_key
             self._save_custom_labels()
+        self._cache_entries[safe_name] = {
+            "sig": _file_signature(dest),
+            "custom_label": self.custom_labels.get(safe_name),
+            "dataset": ds,
+        }
+        self._save_etl_cache()
         self._rebuild_index()
         return {
             "plan": ds["plan"],
