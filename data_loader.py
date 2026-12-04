@@ -238,6 +238,18 @@ def normalize_status(status: str) -> str:
     return s
 
 
+def reconcile_status_with_evolution(status: str, evolucao: float) -> str:
+    """
+    Bivalência Status x Evolução: se a contratação estiver com status ativo
+    ('Em andamento', 'A iniciar', 'Não informado') e já atingiu 100% de evolução,
+    promove o status para 'Concluída'. Status terminais ou impeditivos
+    ('Interrompida', 'Frustrada', 'Deserta', 'Suspensa', 'Concluída') são preservados.
+    """
+    if status in ("Em andamento", "A iniciar", "Não informado") and (evolucao or 0.0) >= 100.0:
+        return "Concluída"
+    return status
+
+
 def normalize_compliance(cump: str, status: str) -> str:
     s = clean_str(cump)
     low = s.lower()
@@ -492,6 +504,8 @@ def load_pgc_2024(filepath: Path, plan_label: str = "PGC 2024") -> Dict[str, Any
 
         # Ano/Mês prazo conclusão
         deadline_ym = prazo_conclusao[:7] if prazo_conclusao else "Sem prazo"
+
+        status = reconcile_status_with_evolution(status, evolucao)
 
         contracts.append({
             "uid": f"{plan_slug}-{row_idx}",
@@ -782,6 +796,8 @@ def load_cronograma_2026(filepath: Path, plan_label: str = "PCA 2026") -> Dict[s
         deadline_ym = prazo_conclusao[:7] if prazo_conclusao else "Sem prazo"
         fluxo = "Fluxo padrão" if modalidade != "Outra" else "Fluxo alternativo"
 
+        status = reconcile_status_with_evolution(status, evolucao)
+
         contracts.append({
             "uid": f"{plan_slug}-{row_idx}",
             "plan": plan_label,
@@ -933,7 +949,7 @@ def detect_and_load_workbook(filepath: Path, custom_plan_label: Optional[str] = 
     return load_cronograma_2026(filepath, plan_label=label)
 
 
-ETL_CACHE_VERSION = 1
+ETL_CACHE_VERSION = 2
 
 
 def _file_signature(filepath: Path) -> str:
@@ -1050,6 +1066,7 @@ class ContractStore:
             self.holidays.update(ds.get("holidays", []))
             self.unit_names.update(ds.get("unit_names", {}))
         for c in self.all_contracts:
+            c["status"] = reconcile_status_with_evolution(c["status"], c.get("evolucao") or 0.0)
             if c["demandante"] in self.unit_names:
                 c["demandante_full"] = self.unit_names[c["demandante"]]
 
