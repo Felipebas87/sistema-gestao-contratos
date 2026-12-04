@@ -7,8 +7,9 @@ from __future__ import annotations
 import csv
 import io
 import os
+from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -29,6 +30,8 @@ from analytics_engine import (
     compute_failures_and_risks,
     compute_overview,
     compute_process_map_view,
+    deduplicate_contracts_by_sei,
+    effective_value,
     filter_contracts,
     get_filter_options,
     simulate_schedule,
@@ -68,6 +71,7 @@ def _apply_query_filters(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
 ) -> List[Dict[str, Any]]:
     return filter_contracts(
         store.all_contracts,
@@ -81,6 +85,7 @@ def _apply_query_filters(
         fluxo=fluxo,
         risco=risco,
         search=search,
+        dedupe_sei=dedupe_sei,
     )
 
 
@@ -96,6 +101,7 @@ def api_meta(
     fluxo: Optional[str] = Query(default=None),
     risco: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
+    dedupe_sei: bool = Query(default=True),
 ):
     return {
         **get_filter_options(
@@ -110,6 +116,7 @@ def api_meta(
             fluxo=fluxo,
             risco=risco,
             search=search,
+            dedupe_sei=dedupe_sei,
         ),
         "gemini_env_configured": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
     }
@@ -127,11 +134,17 @@ def api_overview(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
 ):
-    filtered = _apply_query_filters(
-        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
+    raw_filtered = _apply_query_filters(
+        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+        dedupe_sei=False,
     )
-    return compute_overview(filtered)
+    if dedupe_sei:
+        filtered, removed = deduplicate_contracts_by_sei(raw_filtered)
+    else:
+        filtered, removed = raw_filtered, 0
+    return compute_overview(filtered, store=store, dedupe_removed=removed, dedupe_sei=dedupe_sei)
 
 
 @app.get("/api/contracts")
@@ -146,19 +159,24 @@ def api_contracts(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
     sort_by: str = "prazo_conclusao",
     sort_dir: str = "asc",
     page: int = 1,
     page_size: int = 50,
 ):
     filtered = _apply_query_filters(
-        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
+        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+        dedupe_sei=dedupe_sei,
     )
 
     reverse = sort_dir.lower() == "desc"
 
     def _sort_key(c: Dict[str, Any]):
-        v = c.get(sort_by)
+        if sort_by == "valor_anual":
+            v = effective_value(c)[0]
+        else:
+            v = c.get(sort_by)
         if v is None or v == "":
             return (1, "") if not reverse else (0, "")
         if isinstance(v, (int, float)):
@@ -169,10 +187,28 @@ def api_contracts(
     total = len(ordered)
     start = max(0, (page - 1) * page_size)
     end = start + page_size
-    page_items = [
-        {k: v for k, v in c.items() if k != "deliveries"}
-        for c in ordered[start:end]
-    ]
+    today = date.today()
+    page_items = []
+    for c in ordered[start:end]:
+        ev, src = effective_value(c)
+        pz = c.get("prazo_conclusao")
+        is_active = c.get("status") not in ("Concluída", "Interrompida", "Frustrada", "Deserta")
+        prazo_vencido = False
+        dias_prazo_vencido: Optional[int] = None
+        if is_active and pz:
+            try:
+                diff = (today - date.fromisoformat(pz[:10])).days
+                if diff > 0:
+                    prazo_vencido = True
+                    dias_prazo_vencido = diff
+            except ValueError:
+                pass
+        item = {k: v for k, v in c.items() if k != "deliveries"}
+        item["valor_efetivo"] = round(ev, 2)
+        item["valor_fonte"] = src
+        item["prazo_vencido"] = prazo_vencido
+        item["dias_prazo_vencido"] = dias_prazo_vencido
+        page_items.append(item)
     return {
         "total": total,
         "page": page,
@@ -201,9 +237,11 @@ def api_bottlenecks(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
 ):
     filtered = _apply_query_filters(
-        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
+        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+        dedupe_sei=dedupe_sei,
     )
     return compute_bottlenecks(filtered, store)
 
@@ -220,9 +258,11 @@ def api_failures(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
 ):
     filtered = _apply_query_filters(
-        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
+        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+        dedupe_sei=dedupe_sei,
     )
     return compute_failures_and_risks(filtered)
 
@@ -240,9 +280,11 @@ def api_critical_processes(
     risco: Optional[str] = None,
     search: Optional[str] = None,
     include_completed: bool = False,
+    dedupe_sei: bool = True,
 ):
     filtered = _apply_query_filters(
-        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search
+        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+        dedupe_sei=dedupe_sei,
     )
     return compute_critical_processes(filtered, include_completed=include_completed)
 

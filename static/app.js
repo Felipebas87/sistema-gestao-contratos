@@ -14,6 +14,7 @@ const state = {
     deadline_ym: "Todos",
     risco: "Todos",
     search: "",
+    dedupe_sei: true,
   },
   overviewMetric: "count", // 'count' | 'value'
   ltGroup: "modalidade",   // 'modalidade' | 'categoria' | 'demandante'
@@ -104,7 +105,9 @@ function buildQueryParams(extra = {}) {
   const params = new URLSearchParams();
   const merged = { ...state.filters, ...extra };
   for (const [k, v] of Object.entries(merged)) {
-    if (v !== null && v !== undefined && v !== "" && v !== "Todos") {
+    if (k === "dedupe_sei") {
+      params.set(k, v ? "true" : "false");
+    } else if (v !== null && v !== undefined && v !== "" && v !== "Todos") {
       params.set(k, v);
     }
   }
@@ -263,14 +266,14 @@ async function loadMeta(preserveFilters = false) {
   state.filters.deadline_ym = $("#fDeadline").value;
   state.filters.risco = $("#fRisco").value;
 
-  // Sidebar datasets summary (estilo limpo original com rótulo + renomear discreto)
+  // Sidebar datasets summary (com alerta visual para bases históricas > 90 dias)
   $("#sidebarDatasets").innerHTML = meta.meta.plans
     .map(
       (p) => `
-      <div class="dataset-pill" title="Documento: ${escapeHtml(p.source_file)}">
+      <div class="dataset-pill" title="Documento: ${escapeHtml(p.source_file)}${p.is_stale ? ` · Base congelada há ${p.days_since_update} dias` : ""}">
         <span>
           <strong>${escapeHtml(p.name)}</strong><button type="button" onclick="promptRenamePlan('${escapeHtml(p.source_file).replace(/'/g, "\\'")}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')" title="Renomear rótulo" style="background:none; border:none; color:#94c5c0; opacity:0.65; cursor:pointer; font-size:10.5px; margin-left:4px; padding:0;">✎</button><br>
-          <small style="color:#94c5c0">Atual. ${fmtDateBR(p.last_updated)}</small>
+          <small style="color:${p.is_stale ? "#fcd34d" : "#94c5c0"}">Atual. ${fmtDateBR(p.last_updated)}${p.is_stale ? ` · ⚠ ${p.days_since_update}d` : ""}</small>
         </span>
         <span style="font-weight:700; color:#5eead4">${fmtInt(p.count)}</span>
       </div>`
@@ -308,6 +311,7 @@ function renderActiveFilterChips() {
   };
   const chips = [];
   for (const [k, v] of Object.entries(state.filters)) {
+    if (k === "dedupe_sei") continue;
     if (v && v !== "Todos") {
       chips.push(`
         <span class="filter-chip">
@@ -410,8 +414,11 @@ async function refreshAllViews() {
     $("#badgeCount").textContent = fmtInt(ov.kpis.total_contracts);
     $("#badgeFail").textContent = fmtInt(fl.summary.unsuccessful_total);
     $("#badgeCritical").textContent = fmtInt(cr.summary.total_critical);
+    const dedupeNote = ov.kpis.dedupe_removed_count > 0
+      ? ` (${fmtInt(ov.kpis.dedupe_removed_count)} dupl. SEI consolidadas)`
+      : "";
     $("#headerScopeInfo").textContent =
-      `${fmtInt(ov.kpis.total_contracts)} contratações filtradas | Valor anual estimado: ${fmtBRL(ov.kpis.total_value)}`;
+      `${fmtInt(ov.kpis.total_contracts)} contratações filtradas${dedupeNote} | Valor estimado: ${fmtBRL(ov.kpis.total_value)}`;
 
     renderOverview(ov);
     renderFailures(fl);
@@ -440,16 +447,29 @@ async function refreshAllViews() {
    ============================================================================ */
 function renderOverview(ov) {
   const k = ov.kpis;
+  const staleBanner = k.stale_active_count > 0
+    ? `<div style="grid-column:1/-1; background:#fffbeb; border:1px solid #f59e0b; color:#92400e; padding:8px 12px; border-radius:8px; font-size:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+         <span>⚠ <strong>Base histórica congelada (&gt;90 dias):</strong> ${fmtInt(k.stale_active_count)} processo(s) ainda marcado(s) como ativo(s) em <strong>${escapeHtml((k.stale_plans_in_scope || []).join(", "))}</strong> entram nos totais e filas.</span>
+       </div>`
+    : "";
+  const valNote = k.fallback_total_value_count > 0
+    ? ` <span title="${k.fallback_total_value_count} processo(s) com valor anual zerado somados pelo Valor Total" style="color:#b45309;">(${k.fallback_total_value_count} via total)</span>`
+    : "";
+  const overdueSub = k.on_time_but_overdue_final_count > 0
+    ? ` · <strong>${fmtInt(k.overdue_final_count)}</strong> prazo final vencido (${fmtInt(k.on_time_but_overdue_final_count)} "Em dia" na etapa)`
+    : ` · <strong>${fmtInt(k.overdue_final_count)}</strong> prazo final vencido`;
+
   $("#overviewKpis").innerHTML = `
+    ${staleBanner}
     <div class="kpi-card hero">
       <div class="kpi-label">Total de Contratações</div>
       <div class="kpi-value">${fmtInt(k.total_contracts)}</div>
-      <div class="kpi-sub">Valor Anual: <strong>${fmtBRLShort(k.total_value)}</strong></div>
+      <div class="kpi-sub">Valor: <strong>${fmtBRLShort(k.total_value)}</strong>${valNote}</div>
     </div>
     <div class="kpi-card accent-danger">
-      <div class="kpi-label">Contratações Atrasadas</div>
+      <div class="kpi-label">Etapa Atrasada / Prazo Vencido</div>
       <div class="kpi-value" style="color:var(--danger-bar)">${k.delayed_pct}%</div>
-      <div class="kpi-sub">${fmtInt(k.delayed_count)} processos · ${fmtBRLShort(k.delayed_value)}</div>
+      <div class="kpi-sub">${fmtInt(k.delayed_count)} etapa atrasada${overdueSub}</div>
     </div>
     <div class="kpi-card accent-ok">
       <div class="kpi-label">Concluídas</div>
@@ -469,7 +489,7 @@ function renderOverview(ov) {
     <div class="kpi-card accent-teal">
       <div class="kpi-label">Atraso nas Etapas</div>
       <div class="kpi-value">${k.delivery_delay_rate_pct}%</div>
-      <div class="kpi-sub">Média ${k.avg_stage_delay_bdays} d.u. de atraso / entrega</div>
+      <div class="kpi-sub">Média ${k.avg_stage_delay_bdays} d.u. · Base: ${escapeHtml(k.deliveries_scope || "Fluxo padrão")}</div>
     </div>
   `;
 
@@ -568,7 +588,7 @@ function renderOverview(ov) {
     },
   });
 
-  // Timeline
+  // Timeline contínua com marcação de "Hoje"
   renderChart("chartTimeline", {
     type: "bar",
     data: {
@@ -599,7 +619,17 @@ function renderOverview(ov) {
       maintainAspectRatio: false,
       plugins: { legend: { position: "top", labels: { boxWidth: 12 } } },
       scales: {
-        x: { stacked: true, grid: { display: false } },
+        x: {
+          stacked: true,
+          grid: { display: false },
+          ticks: {
+            color: (ctx) => (ov.timeline[ctx.index] && ov.timeline[ctx.index].is_today ? "#0f766e" : "#64748b"),
+            font: (ctx) => ({
+              size: 11,
+              weight: ov.timeline[ctx.index] && ov.timeline[ctx.index].is_today ? "bold" : "normal",
+            }),
+          },
+        },
         y: { stacked: true, grid: { color: "#f1f5f9" } },
       },
     },
@@ -682,9 +712,17 @@ async function loadContractsTable() {
         <td style="white-space:nowrap; font-family:monospace; font-size:12px;">${escapeHtml(c.sei)}</td>
         <td>${escapeHtml(c.categoria)}</td>
         <td>${escapeHtml(c.modalidade)}</td>
-        <td style="max-width:300px;" title="${escapeHtml(c.objeto)}">${escapeHtml(c.titulo)}</td>
-        <td style="text-align:right; white-space:nowrap; font-weight:600;">${c.valor_anual ? fmtBRL(c.valor_anual) : "-"}</td>
-        <td style="white-space:nowrap;">${fmtDateBR(c.prazo_conclusao)}</td>
+        <td style="max-width:340px; white-space:normal; line-height:1.35;">${escapeHtml(c.objeto || c.titulo)}</td>
+        <td style="text-align:right; white-space:nowrap; font-weight:600;">${
+          c.valor_efetivo
+            ? fmtBRL(c.valor_efetivo) + (c.valor_fonte === "total" ? ' <span title="Valor anual zerado; exibindo Valor Total Estimado" style="font-size:10px; color:#b45309; font-weight:700;">(total)</span>' : "")
+            : "-"
+        }</td>
+        <td style="white-space:nowrap;">${fmtDateBR(c.prazo_conclusao)}${
+          c.prazo_vencido
+            ? `<br><span style="font-size:10px; color:#dc2626; font-weight:700;">Vencido ${fmtInt(c.dias_prazo_vencido)}d</span>`
+            : ""
+        }</td>
         <td style="max-width:200px;">${escapeHtml(c.proxima_entrega)}</td>
         <td><strong>${escapeHtml(c.responsavel_atual)}</strong></td>
         <td>
@@ -731,9 +769,23 @@ window.openContractDrawer = async function (uid) {
     const delRows = (c.deliveries || [])
       .map((d) => {
         let stBadge = `<span class="badge badge-muted">Pendente</span>`;
-        if (d.status === "on_time") stBadge = `<span class="badge badge-ok">Em dia (+${d.compliance_days ?? 0} d.u.)</span>`;
-        else if (d.status === "delayed") stBadge = `<span class="badge badge-danger">Atraso (${d.compliance_days} d.u.)</span>`;
-        else if (d.status === "pending_overdue") stBadge = `<span class="badge badge-danger">Pendente atrasada (${d.compliance_days} d.u.)</span>`;
+        if (d.status === "on_time") stBadge = `<span class="badge badge-ok">SLA: Em dia (+${d.compliance_days ?? 0} d.u.)</span>`;
+        else if (d.status === "delayed") stBadge = `<span class="badge badge-danger">SLA: Atraso (${d.compliance_days} d.u.)</span>`;
+        else if (d.status === "pending_overdue") stBadge = `<span class="badge badge-danger">SLA: Pendente atrasada (${d.compliance_days} d.u.)</span>`;
+
+        let schedNote = "";
+        if (d.planned_date && d.actual_date) {
+          const dtPlan = new Date(d.planned_date + "T00:00:00");
+          const dtReal = new Date(d.actual_date + "T00:00:00");
+          const diffCal = Math.round((dtReal - dtPlan) / 86400000);
+          if (diffCal > 0) {
+            schedNote = `<br><small style="color:#b91c1c; font-weight:600;">Cronog.: +${diffCal}d após planejada</small>`;
+          } else if (diffCal < 0) {
+            schedNote = `<br><small style="color:#0f766e;">Cronog.: ${Math.abs(diffCal)}d antes da planejada</small>`;
+          } else {
+            schedNote = `<br><small style="color:#0f766e;">Cronog.: na data planejada</small>`;
+          }
+        }
         return `
           <tr>
             <td><strong>${escapeHtml(d.code)}</strong></td>
@@ -741,11 +793,14 @@ window.openContractDrawer = async function (uid) {
             <td>${escapeHtml(d.responsible)}</td>
             <td style="white-space:nowrap">${fmtDateBR(d.planned_date)}</td>
             <td style="white-space:nowrap">${fmtDateBR(d.actual_date)}</td>
-            <td>${stBadge}</td>
+            <td>${stBadge}${schedNote}</td>
           </tr>
         `;
       })
       .join("");
+
+    const valEfetivo = c.valor_anual || c.valor_total || 0;
+    const valLabel = c.valor_anual ? fmtBRL(c.valor_anual) : (c.valor_total ? `${fmtBRL(c.valor_total)} (total)` : "Não informado");
 
     $("#detailDrawerContent").innerHTML = `
       <div class="drawer-header">
@@ -756,7 +811,7 @@ window.openContractDrawer = async function (uid) {
             <span class="badge ${c.cumprimento === "Atrasada" ? "badge-danger" : "badge-muted"}">${escapeHtml(c.cumprimento)}</span>
             <span class="badge badge-warn">Risco: ${escapeHtml(c.nivel_risco)}</span>
           </div>
-          <h2 style="font-size:17px; color:var(--sidebar-bg);">${escapeHtml(c.titulo)}</h2>
+          <h2 style="font-size:16px; color:var(--sidebar-bg); line-height:1.35;">${escapeHtml(c.objeto || c.titulo)}</h2>
           <div style="font-size:12px; color:var(--text-muted); margin-top:3px;">
             SEI: <strong>${escapeHtml(c.sei)}</strong> · Código: ${escapeHtml(c.code)} · ${escapeHtml(c.demandante_full)}
           </div>
@@ -768,7 +823,7 @@ window.openContractDrawer = async function (uid) {
       </div>
 
       <div class="detail-meta-grid">
-        <div class="detail-meta-box"><small>Valor Anual Estimado</small><strong>${c.valor_anual ? fmtBRL(c.valor_anual) : "Não informado"}</strong></div>
+        <div class="detail-meta-box"><small>${c.valor_anual ? "Valor Anual Estimado" : "Valor Estimado"}</small><strong>${valLabel}</strong></div>
         <div class="detail-meta-box"><small>Modalidade</small><strong>${escapeHtml(c.modalidade)}</strong></div>
         <div class="detail-meta-box"><small>Categoria</small><strong>${escapeHtml(c.categoria)}</strong></div>
         <div class="detail-meta-box"><small>Prazo Conclusão</small><strong>${fmtDateBR(c.prazo_conclusao)}</strong></div>
@@ -786,7 +841,10 @@ window.openContractDrawer = async function (uid) {
         <div class="obs-box">${escapeHtml(c.observacoes)}</div>
       ` : ""}
 
-      <div class="card-title" style="font-size:13px; margin-bottom:8px;">Linha do Tempo de Etapas e Documentos (${c.deliveries.length} entregas)</div>
+      <div class="card-title" style="font-size:13px; margin-bottom:4px;">Linha do Tempo de Etapas e Documentos (${c.deliveries.length} entregas)</div>
+      <div style="font-size:11px; color:#64748b; margin-bottom:8px;">
+        <strong>Réguas exibidas:</strong> <em>SLA</em> = cumprimento do prazo padrão da própria etapa (dias úteis); <em>Cronog.</em> = desvio da Data Realizada frente à Data Planejada (dias corridos).
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -841,7 +899,7 @@ async function loadBottlenecks() {
     <div class="kpi-card accent-ok">
       <div class="kpi-label">Entregas Em Dia</div>
       <div class="kpi-value" style="color:var(--ok-text)">${fmtInt(k.deliveries_on_time)}</div>
-      <div class="kpi-sub">Concluídas dentro do SLA</div>
+      <div class="kpi-sub">Concluídas dentro do SLA (Fluxo padrão)</div>
     </div>
     <div class="kpi-card accent-danger">
       <div class="kpi-label">Entregas Com Atraso</div>
@@ -855,7 +913,7 @@ async function loadBottlenecks() {
     </div>
   `;
 
-  // Top 10 Gargalos
+  // Top 10 Gargalos (eixos X separados: inferior = Qtd. entregas, superior = Atraso médio em d.u.)
   const top10 = bn.top_bottlenecks.slice(0, 10);
   renderChart("chartTopBottlenecks", {
     type: "bar",
@@ -866,16 +924,18 @@ async function loadBottlenecks() {
       }),
       datasets: [
         {
-          label: "Entregas com Atraso",
+          label: "Entregas com Atraso (qtd.)",
           data: top10.map((x) => x.delayed),
           backgroundColor: "#dc2626",
           borderRadius: 4,
+          xAxisID: "x",
         },
         {
           label: "Atraso Médio (dias úteis)",
           data: top10.map((x) => x.avg_delay_days),
           backgroundColor: "#f59e0b",
           borderRadius: 4,
+          xAxisID: "x1",
         },
       ],
     },
@@ -899,7 +959,19 @@ async function loadBottlenecks() {
           },
         },
       },
-      scales: { x: { grid: { color: "#f1f5f9" } }, y: { grid: { display: false }, ticks: { font: { size: 11 }, autoSkip: false } } },
+      scales: {
+        x: {
+          position: "bottom",
+          title: { display: true, text: "Qtd. entregas atrasadas", color: "#dc2626", font: { size: 11, weight: "bold" } },
+          grid: { color: "#f1f5f9" },
+        },
+        x1: {
+          position: "top",
+          title: { display: true, text: "Atraso médio (dias úteis)", color: "#b45309", font: { size: 11, weight: "bold" } },
+          grid: { drawOnChartArea: false },
+        },
+        y: { grid: { display: false }, ticks: { font: { size: 11 }, autoSkip: false } },
+      },
     },
   });
 
@@ -1948,7 +2020,7 @@ window.selectBpmnStep = function (idx) {
     return;
   }
 
-  const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
+  const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : st.risk_level === "Amostra insuf." ? "badge-muted" : "badge-ok";
   $("#bpmnStepInspector").innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:8px;">
       <div>
@@ -2032,7 +2104,7 @@ async function loadDocumentation() {
     <div class="kpi-card accent-danger">
       <div class="kpi-label">Documentos Críticos</div>
       <div class="kpi-value" style="color:var(--danger-bar)">${doc.steps.filter((s) => s.risk_level === "Crítico").length}</div>
-      <div class="kpi-sub">Etapas com alta incidência histórica de atraso</div>
+      <div class="kpi-sub">${escapeHtml(doc.risk_methodology || "Risco = taxa × mediana (teto 25 d.u.), mín. 5 entregas")}</div>
     </div>
   `;
 
@@ -2045,7 +2117,7 @@ function renderDocStepsTable(doc) {
   const docRows = sortTableRows("docStepsTable", (doc && doc.steps) || []);
   $("#docStepsTbody").innerHTML = docRows
     .map((st) => {
-      const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
+      const rCls = st.risk_level === "Crítico" ? "badge-danger" : st.risk_level === "Atenção" ? "badge-warn" : st.risk_level === "Amostra insuf." ? "badge-muted" : "badge-ok";
       return `
         <tr>
           <td>${st.sequence}</td>
@@ -2121,7 +2193,7 @@ function renderSimTable(res) {
   const simRows = sortTableRows("simTable", (res && res.schedule) || []);
   $("#simTbody").innerHTML = simRows
     .map((r) => {
-      const rCls = r.risk_level === "Crítico" ? "badge-danger" : r.risk_level === "Atenção" ? "badge-warn" : "badge-ok";
+      const rCls = r.risk_level === "Crítico" ? "badge-danger" : r.risk_level === "Atenção" ? "badge-warn" : r.risk_level === "Amostra insuf." ? "badge-muted" : "badge-ok";
       return `
         <tr>
           <td>${r.sequence}</td>
@@ -2482,6 +2554,17 @@ function wireEvents() {
     }, 280);
   });
 
+  // Consolidar por protocolo SEI toggle
+  const dedupeEl = $("#fDedupeSei");
+  if (dedupeEl) {
+    dedupeEl.addEventListener("change", async (e) => {
+      state.filters.dedupe_sei = e.target.checked;
+      state.tablePage = 1;
+      await loadMeta(true);
+      await refreshAllViews();
+    });
+  }
+
   // Clear filters
   $("#btnClearFilters").addEventListener("click", async () => {
     state.filters = {
@@ -2494,8 +2577,10 @@ function wireEvents() {
       deadline_ym: "Todos",
       risco: "Todos",
       search: "",
+      dedupe_sei: true,
     };
     $("#fSearch").value = "";
+    if ($("#fDedupeSei")) $("#fDedupeSei").checked = true;
     state.tablePage = 1;
     await loadMeta(false);
     await refreshAllViews();

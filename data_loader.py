@@ -1183,16 +1183,26 @@ class ContractStore:
             return (yr, ds.get("last_updated") or "9999-99-99", name.lower())
 
         ordered = sorted(self.datasets.items(), key=_plan_sort_key)
+        today = date.today()
+        plans_meta = []
+        for k, v in ordered:
+            lu = v.get("last_updated")
+            days_old: Optional[int] = None
+            if lu:
+                try:
+                    days_old = max(0, (today - date.fromisoformat(lu[:10])).days)
+                except ValueError:
+                    days_old = None
+            plans_meta.append({
+                "name": k,
+                "source_file": v["source_file"],
+                "last_updated": lu,
+                "days_since_update": days_old,
+                "is_stale": bool(days_old is not None and days_old > 90),
+                "count": len(v["contracts"]),
+            })
         return {
-            "plans": [
-                {
-                    "name": k,
-                    "source_file": v["source_file"],
-                    "last_updated": v["last_updated"],
-                    "count": len(v["contracts"]),
-                }
-                for k, v in ordered
-            ],
+            "plans": plans_meta,
             "total_contracts": len(self.all_contracts),
             "holidays_count": len(self.holidays),
         }

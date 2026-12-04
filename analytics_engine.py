@@ -21,6 +21,51 @@ FAILED_STATUSES = {"Interrompida", "Frustrada", "Deserta"}
 AT_RISK_STATUSES = {"Interrompida", "Frustrada", "Deserta", "Suspensa"}
 
 
+def effective_value(contract: Dict[str, Any]) -> Tuple[float, str]:
+    """Retorna (valor_efetivo, fonte) usando valor_total como fallback quando valor_anual estiver zerado."""
+    va = float(contract.get("valor_anual") or 0.0)
+    if va > 0:
+        return (va, "anual")
+    vt = float(contract.get("valor_total") or 0.0)
+    if vt > 0:
+        return (vt, "total")
+    return (0.0, "zerado")
+
+
+def deduplicate_contracts_by_sei(contracts: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Consolida registros que compartilham o mesmo protocolo SEI válido (ex: mesma contratação
+    repetida entre PGC 2022/2023/2024 e PCA 2025/2026), mantendo a edição mais recente.
+    Retorna (lista_consolidada, qtd_duplicados_removidos).
+    """
+    def _recency_key(c: Dict[str, Any]) -> Tuple[int, int, float]:
+        m_yr = re.search(r"(20\d{2})", c.get("plan") or "")
+        yr = int(m_yr.group(1)) if m_yr else 0
+        del_cnt = len(c.get("deliveries") or [])
+        val = effective_value(c)[0]
+        return (yr, del_cnt, val)
+
+    best_by_sei: Dict[str, Dict[str, Any]] = {}
+    passthrough: List[Dict[str, Any]] = []
+    removed = 0
+
+    for c in contracts:
+        raw_sei = (c.get("sei") or "").strip()
+        norm_sei = re.sub(r"\s+", "", raw_sei).upper()
+        if not norm_sei or norm_sei.startswith("S/N") or len(norm_sei) < 6:
+            passthrough.append(c)
+            continue
+        prev = best_by_sei.get(norm_sei)
+        if prev is None:
+            best_by_sei[norm_sei] = c
+        else:
+            removed += 1
+            if _recency_key(c) > _recency_key(prev):
+                best_by_sei[norm_sei] = c
+
+    return list(best_by_sei.values()) + passthrough, removed
+
+
 def filter_contracts(
     contracts: List[Dict[str, Any]],
     plan: Optional[str] = None,
@@ -33,6 +78,7 @@ def filter_contracts(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
 ) -> List[Dict[str, Any]]:
     res = contracts
     if plan and plan != "Todos":
@@ -67,6 +113,8 @@ def filter_contracts(
                 or q in c["observacoes"].lower()
                 or q in c["proxima_entrega"].lower()
             ]
+    if dedupe_sei:
+        res, _ = deduplicate_contracts_by_sei(res)
     return res
 
 
@@ -164,6 +212,7 @@ def get_filter_options(
     fluxo: Optional[str] = None,
     risco: Optional[str] = None,
     search: Optional[str] = None,
+    dedupe_sei: bool = True,
 ) -> Dict[str, Any]:
     """
     Retorna opções de filtros com:
@@ -187,7 +236,9 @@ def get_filter_options(
 
     def _subset_excluding(exclude_key: str) -> List[Dict[str, Any]]:
         kwargs = {k: (None if k == exclude_key else v) for k, v in active.items()}
-        return filter_contracts(store.all_contracts, **kwargs)
+        # Para plan, não deduplicamos antes para que todos os planos onde o SEI aparece continuem selecionáveis
+        use_dedupe = False if exclude_key == "plan" else dedupe_sei
+        return filter_contracts(store.all_contracts, dedupe_sei=use_dedupe, **kwargs)
 
     sub_plan = _subset_excluding("plan")
     sub_dem = _subset_excluding("demandante")
@@ -237,7 +288,7 @@ def _group_breakdown(contracts: List[Dict[str, Any]], key: str) -> List[Dict[str
     total = len(contracts)
     for name, items in buckets.items():
         cnt = len(items)
-        val = sum(c["valor_anual"] for c in items)
+        val = sum(effective_value(c)[0] for c in items)
         delayed = sum(1 for c in items if c["cumprimento"] == "Atrasada")
         completed = sum(1 for c in items if c["status"] == "Concluída")
         failed = sum(1 for c in items if c["status"] in FAILED_STATUSES)
@@ -264,25 +315,70 @@ def _group_breakdown(contracts: List[Dict[str, Any]], key: str) -> List[Dict[str
     return out
 
 
-def compute_overview(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
+def compute_overview(
+    contracts: List[Dict[str, Any]],
+    store: Optional[ContractStore] = None,
+    dedupe_removed: int = 0,
+    dedupe_sei: bool = True,
+) -> Dict[str, Any]:
     total = len(contracts)
-    total_value = sum(c["valor_anual"] for c in contracts)
+    total_value = 0.0
+    fallback_total_count = 0
+    zero_value_count = 0
+    for c in contracts:
+        ev, src = effective_value(c)
+        total_value += ev
+        if src == "total":
+            fallback_total_count += 1
+        elif src == "zerado":
+            zero_value_count += 1
+
     delayed_items = [c for c in contracts if c["cumprimento"] == "Atrasada"]
     completed_items = [c for c in contracts if c["status"] == "Concluída"]
     failed_items = [c for c in contracts if c["status"] in FAILED_STATUSES]
     suspended_items = [c for c in contracts if c["status"] == "Suspensa"]
     on_time_active = [c for c in contracts if c["cumprimento"] == "Em dia"]
 
+    # Indicador próprio de Prazo Final Vencido (independente do SLA da etapa atual)
+    today_iso = date.today().isoformat()
+    overdue_final_items: List[Dict[str, Any]] = []
+    on_time_but_overdue_final = 0
+    for c in contracts:
+        if c["status"] in ("Concluída", "Interrompida", "Frustrada", "Deserta"):
+            continue
+        pz = c.get("prazo_conclusao")
+        if pz and pz < today_iso:
+            overdue_final_items.append(c)
+            if c.get("cumprimento") == "Em dia":
+                on_time_but_overdue_final += 1
+
+    # Alerta de bases históricas congeladas (> 90 dias sem atualização) no recorte ativo
+    stale_plans_set: Set[str] = set()
+    if store is not None:
+        for pm in store.get_summary_meta().get("plans", []):
+            if pm.get("is_stale"):
+                stale_plans_set.add(pm["name"])
+    stale_active_items = [
+        c for c in contracts
+        if c.get("plan") in stale_plans_set
+        and c["status"] not in ("Concluída", "Interrompida", "Frustrada", "Deserta")
+    ]
+    stale_plans_in_scope = sorted({c["plan"] for c in stale_active_items})
+
     # Lead time das concluídas (dias corridos)
     completed_lts = [c["lead_time_days"] for c in completed_items if c["lead_time_days"] is not None and c["lead_time_days"] > 0]
     all_lts = [c["lead_time_days"] for c in contracts if c["lead_time_days"] is not None and c["lead_time_days"] > 0]
 
-    # Entregas agregadas
+    # Entregas agregadas — mesma base de cálculo da aba Prazos & Gargalos (Fluxo padrão)
+    std_contracts = [c for c in contracts if c["fluxo"] == "Fluxo padrão"]
+    alt_deliveries_excluded = sum(
+        len(c["deliveries"]) for c in contracts if c["fluxo"] != "Fluxo padrão"
+    )
     del_on_time = 0
     del_delayed = 0
     del_pending = 0
     delay_magnitudes: List[int] = []
-    for c in contracts:
+    for c in std_contracts:
         for d in c["deliveries"]:
             if d["status"] == "on_time":
                 del_on_time += 1
@@ -312,7 +408,7 @@ def compute_overview(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
     status_counts = Counter(c["status"] for c in contracts)
     status_vals: Dict[str, float] = defaultdict(float)
     for c in contracts:
-        status_vals[c["status"]] += c["valor_anual"]
+        status_vals[c["status"]] += effective_value(c)[0]
     status_dist = []
     seen_st = set()
     for st in status_order + list(status_counts.keys()):
@@ -330,7 +426,7 @@ def compute_overview(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
     cump_counts = Counter(c["cumprimento"] for c in contracts)
     cump_vals: Dict[str, float] = defaultdict(float)
     for c in contracts:
-        cump_vals[c["cumprimento"]] += c["valor_anual"]
+        cump_vals[c["cumprimento"]] += effective_value(c)[0]
     cump_dist = [
         {
             "name": k,
@@ -341,29 +437,53 @@ def compute_overview(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
         for k, v in cump_counts.most_common()
     ]
 
-    # Timeline por prazo de conclusão (Ano-Mês)
+    # Timeline contínua por prazo de conclusão (preenche meses vazios e marca "Hoje")
+    today_ym = date.today().strftime("%Y-%m")
     ym_buckets: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"count": 0, "delayed": 0, "completed": 0, "value": 0.0})
     for c in contracts:
         ym = c["deadline_ym"]
-        if ym == "Sem prazo":
+        if ym == "Sem prazo" or not re.match(r"^\d{4}-\d{2}$", ym or ""):
             continue
         ym_buckets[ym]["count"] += 1
-        ym_buckets[ym]["value"] += c["valor_anual"]
+        ym_buckets[ym]["value"] += effective_value(c)[0]
         if c["cumprimento"] == "Atrasada":
             ym_buckets[ym]["delayed"] += 1
         if c["status"] == "Concluída":
             ym_buckets[ym]["completed"] += 1
 
+    sorted_yms = sorted(ym_buckets.keys())
+    continuous_yms: List[str] = []
+    if sorted_yms:
+        def _ym_to_idx(ym_str: str) -> int:
+            y, m = int(ym_str[:4]), int(ym_str[5:7])
+            return y * 12 + (m - 1)
+
+        def _idx_to_ym(idx: int) -> str:
+            return f"{idx // 12:04d}-{(idx % 12) + 1:02d}"
+
+        for i, ym in enumerate(sorted_yms):
+            if i == 0:
+                continuous_yms.append(ym)
+            else:
+                prev_idx = _ym_to_idx(sorted_yms[i - 1])
+                cur_idx = _ym_to_idx(ym)
+                # Preenche meses vazios continuamente (evita gerar dezenas de barras vazias em outliers isolados > 18 meses)
+                if 1 < (cur_idx - prev_idx) <= 18:
+                    for mid in range(prev_idx + 1, cur_idx):
+                        continuous_yms.append(_idx_to_ym(mid))
+                continuous_yms.append(ym)
+
     timeline = [
         {
             "ym": ym,
-            "label": _format_ym_pt(ym),
-            "count": data["count"],
-            "delayed": data["delayed"],
-            "completed": data["completed"],
-            "value": round(data["value"], 2),
+            "label": _format_ym_pt(ym) + (" (Hoje)" if ym == today_ym else ""),
+            "is_today": ym == today_ym,
+            "count": ym_buckets[ym]["count"] if ym in ym_buckets else 0,
+            "delayed": ym_buckets[ym]["delayed"] if ym in ym_buckets else 0,
+            "completed": ym_buckets[ym]["completed"] if ym in ym_buckets else 0,
+            "value": round(ym_buckets[ym]["value"], 2) if ym in ym_buckets else 0.0,
         }
-        for ym, data in sorted(ym_buckets.items())
+        for ym in continuous_yms
     ]
 
     return {
@@ -374,11 +494,15 @@ def compute_overview(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
             "completed_pct": _pct(len(completed_items), total),
             "delayed_count": len(delayed_items),
             "delayed_pct": _pct(len(delayed_items), total),
-            "delayed_value": round(sum(c["valor_anual"] for c in delayed_items), 2),
+            "delayed_value": round(sum(effective_value(c)[0] for c in delayed_items), 2),
+            "overdue_final_count": len(overdue_final_items),
+            "overdue_final_pct": _pct(len(overdue_final_items), total),
+            "overdue_final_value": round(sum(effective_value(c)[0] for c in overdue_final_items), 2),
+            "on_time_but_overdue_final_count": on_time_but_overdue_final,
             "on_time_active_count": len(on_time_active),
             "failed_count": len(failed_items),
             "failed_pct": _pct(len(failed_items), total),
-            "failed_value": round(sum(c["valor_anual"] for c in failed_items), 2),
+            "failed_value": round(sum(effective_value(c)[0] for c in failed_items), 2),
             "suspended_count": len(suspended_items),
             "at_risk_total": len(failed_items) + len(suspended_items),
             "avg_lead_time_completed_days": round(mean(completed_lts), 1) if completed_lts else None,
@@ -387,8 +511,16 @@ def compute_overview(contracts: List[Dict[str, Any]]) -> Dict[str, Any]:
             "deliveries_on_time": del_on_time,
             "deliveries_delayed": del_delayed,
             "deliveries_pending": del_pending,
+            "deliveries_scope": "Fluxo padrão",
+            "alt_flow_deliveries_excluded": alt_deliveries_excluded,
             "delivery_delay_rate_pct": _pct(del_delayed, del_on_time + del_delayed),
             "avg_stage_delay_bdays": round(mean(delay_magnitudes), 1) if delay_magnitudes else 0.0,
+            "dedupe_sei": dedupe_sei,
+            "dedupe_removed_count": dedupe_removed,
+            "fallback_total_value_count": fallback_total_count,
+            "zero_value_count": zero_value_count,
+            "stale_active_count": len(stale_active_items),
+            "stale_plans_in_scope": stale_plans_in_scope,
         },
         "fluxo_dist": fluxo_dist,
         "tipo_dist": tipo_dist,
@@ -518,7 +650,7 @@ def compute_bottlenecks(contracts: List[Dict[str, Any]], store: ContractStore) -
         wip_stage[key]["stage"] = st_lbl
         wip_stage[key]["responsible"] = resp_lbl
         wip_stage[key]["count"] += 1
-        wip_stage[key]["value"] += c["valor_anual"]
+        wip_stage[key]["value"] += effective_value(c)[0]
         if c["cumprimento"] == "Atrasada" or c["cumprimento_entrega_atual"] == "Atrasada":
             wip_stage[key]["delayed_count"] += 1
 
@@ -625,7 +757,7 @@ def compute_failures_and_risks(contracts: List[Dict[str, Any]]) -> Dict[str, Any
     for c in unsuccessful:
         reason = _classify_failure_reason(c)
         reason_buckets[reason]["count"] += 1
-        reason_buckets[reason]["value"] += c["valor_anual"]
+        reason_buckets[reason]["value"] += effective_value(c)[0]
         reason_buckets[reason]["statuses"][c["status"]] += 1
 
     by_reason = sorted(
@@ -673,7 +805,7 @@ def compute_failures_and_risks(contracts: List[Dict[str, Any]]) -> Dict[str, Any
         susp_map = Counter(c.get(field) or "Não informado" for c in suspended)
         val_map: Dict[str, float] = defaultdict(float)
         for c in unsuccessful:
-            val_map[c.get(field) or "Não informado"] += c["valor_anual"]
+            val_map[c.get(field) or "Não informado"] += effective_value(c)[0]
         rows = []
         for k, tot_k in tot_map.items():
             f_k = fail_map[k]
@@ -700,7 +832,7 @@ def compute_failures_and_risks(contracts: List[Dict[str, Any]]) -> Dict[str, Any
             "risk": r,
             "count": risk_counts[r],
             "pct": _pct(risk_counts[r], total),
-            "value": round(sum(c["valor_anual"] for c in contracts if c["nivel_risco"] == r), 2),
+            "value": round(sum(effective_value(c)[0] for c in contracts if c["nivel_risco"] == r), 2),
         }
         for r in risk_order
         if risk_counts[r] > 0
@@ -717,7 +849,7 @@ def compute_failures_and_risks(contracts: List[Dict[str, Any]]) -> Dict[str, Any
                 "modalidade": c["modalidade"],
                 "categoria": c["categoria"],
                 "titulo": c["titulo"],
-                "valor_anual": c["valor_anual"],
+                "valor_anual": effective_value(c)[0],
                 "status": c["status"],
                 "nivel_risco": c["nivel_risco"],
                 "evolucao": c["evolucao"],
@@ -738,9 +870,9 @@ def compute_failures_and_risks(contracts: List[Dict[str, Any]]) -> Dict[str, Any
             "suspended_count": len(suspended),
             "unsuccessful_total": len(unsuccessful),
             "unsuccessful_pct": _pct(len(unsuccessful), total),
-            "value_failed": round(sum(c["valor_anual"] for c in failed), 2),
-            "value_suspended": round(sum(c["valor_anual"] for c in suspended), 2),
-            "value_unsuccessful_total": round(sum(c["valor_anual"] for c in unsuccessful), 2),
+            "value_failed": round(sum(effective_value(c)[0] for c in failed), 2),
+            "value_suspended": round(sum(effective_value(c)[0] for c in suspended), 2),
+            "value_unsuccessful_total": round(sum(effective_value(c)[0] for c in unsuccessful), 2),
             "wasted_deliveries_total": wasted_deliveries_total,
             "avg_deliveries_before_stop": round(wasted_deliveries_total / len(unsuccessful), 1) if unsuccessful else 0.0,
         },
@@ -813,11 +945,19 @@ def compute_documentation_and_flow(
         delay_rate = _pct(m["delayed"], done)
         avg_delay = round(mean(m["delay_days"]), 1) if m["delay_days"] else 0.0
         med_delay = round(median(m["delay_days"]), 1) if m["delay_days"] else 0.0
-        # Atraso esperado ponderado baseado na mediana (resistente a outliers extremos)
+        # Atraso esperado ponderado baseado na mediana (teto de 25 d.u., resistente a outliers extremos)
         expected_extra = round(min(med_delay, 25.0) * (delay_rate / 100.0), 1)
         total_realistic_bdays += st["standard_days"] + expected_extra
 
-        risk_level = "Crítico" if (delay_rate >= 55 or med_delay >= 15) else ("Atenção" if (delay_rate >= 35 or med_delay >= 7) else "Controlado")
+        # Risco ponderado por frequência × mediana com amostra mínima de 5 entregas
+        if done < 5:
+            risk_level = "Amostra insuf."
+        elif expected_extra >= 5.0 or (delay_rate >= 55 and med_delay >= 5):
+            risk_level = "Crítico"
+        elif expected_extra >= 2.0 or delay_rate >= 35:
+            risk_level = "Atenção"
+        else:
+            risk_level = "Controlado"
 
         low_art = st["artifact"].lower()
         if any(k in low_art for k in [
@@ -862,6 +1002,7 @@ def compute_documentation_and_flow(
         "total_steps": len(enriched_steps),
         "total_standard_bdays": total_std_days,
         "total_realistic_bdays": round(total_realistic_bdays, 1),
+        "risk_methodology": "Risco = taxa de atraso × mediana (teto 25 d.u.), mínimo de 5 entregas.",
         "phases": [
             {
                 "phase": ph,
@@ -912,17 +1053,19 @@ def simulate_schedule(
     ref_date = date.fromisoformat(target_date_str)
     holidays = store.holidays
     total_std = doc_info["total_standard_bdays"]
-    total_real = int(round(doc_info["total_realistic_bdays"]))
+    step_real_ints = [int(round(st["realistic_days"])) for st in steps]
+    total_real = sum(step_real_ints)
 
     schedule_rows = []
     if mode == "backward":
+        # Subtrai exatamente a soma dos dias inteiros por etapa para que o término coincida com a data-alvo
         norm_start = _add_business_days(ref_date, -total_std, holidays)
         real_start = _add_business_days(ref_date, -total_real, holidays)
         cur_norm = norm_start
         cur_real = real_start
-        for st in steps:
+        for st, real_int in zip(steps, step_real_ints):
             cur_norm = _add_business_days(cur_norm, st["standard_days"], holidays)
-            cur_real = _add_business_days(cur_real, int(round(st["realistic_days"])), holidays)
+            cur_real = _add_business_days(cur_real, real_int, holidays)
             schedule_rows.append({
                 "sequence": st["sequence"],
                 "code": st["code"],
@@ -930,7 +1073,7 @@ def simulate_schedule(
                 "responsible": st["responsible"],
                 "macro_phase": st["macro_phase"],
                 "standard_days": st["standard_days"],
-                "realistic_days": st["realistic_days"],
+                "realistic_days": real_int,
                 "normative_date": cur_norm.isoformat(),
                 "realistic_date": cur_real.isoformat(),
                 "risk_level": st["risk_level"],
@@ -940,6 +1083,8 @@ def simulate_schedule(
             "target_conclusion_date": ref_date.isoformat(),
             "recommended_start_normative": norm_start.isoformat(),
             "recommended_start_realistic": real_start.isoformat(),
+            "projected_end_normative": cur_norm.isoformat(),
+            "projected_end_realistic": cur_real.isoformat(),
             "total_standard_bdays": total_std,
             "total_realistic_bdays": total_real,
             "extra_buffer_bdays": max(0, total_real - total_std),
@@ -947,9 +1092,9 @@ def simulate_schedule(
     else:
         cur_norm = ref_date
         cur_real = ref_date
-        for st in steps:
+        for st, real_int in zip(steps, step_real_ints):
             cur_norm = _add_business_days(cur_norm, st["standard_days"], holidays)
-            cur_real = _add_business_days(cur_real, int(round(st["realistic_days"])), holidays)
+            cur_real = _add_business_days(cur_real, real_int, holidays)
             schedule_rows.append({
                 "sequence": st["sequence"],
                 "code": st["code"],
@@ -957,7 +1102,7 @@ def simulate_schedule(
                 "responsible": st["responsible"],
                 "macro_phase": st["macro_phase"],
                 "standard_days": st["standard_days"],
-                "realistic_days": st["realistic_days"],
+                "realistic_days": real_int,
                 "normative_date": cur_norm.isoformat(),
                 "realistic_date": cur_real.isoformat(),
                 "risk_level": st["risk_level"],
@@ -1047,7 +1192,7 @@ def _compute_criticality_score(
     else:
         status_pts = 0
 
-    val = max(0.0, float(c.get("valor_anual") or 0.0))
+    val = max(0.0, effective_value(c)[0])
     val_pts = min(12.0, math.log10(val + 1) * 1.65) if val > 0 else 0.0
 
     evo = float(c.get("evolucao") or 0.0)
@@ -1120,7 +1265,7 @@ def compute_critical_processes(
             "categoria": c["categoria"],
             "titulo": c["titulo"],
             "objeto": c["objeto"],
-            "valor_anual": c["valor_anual"],
+            "valor_anual": effective_value(c)[0],
             "prazo_conclusao": c["prazo_conclusao"],
             "status": c["status"],
             "cumprimento": c["cumprimento"],
