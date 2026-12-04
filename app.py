@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,6 +35,8 @@ from analytics_engine import (
     effective_value,
     filter_contracts,
     get_filter_options,
+    is_valid_sei,
+    normalize_sei,
     simulate_schedule,
 )
 from data_loader import ContractStore
@@ -140,14 +143,27 @@ def api_overview(
     search: Optional[str] = None,
     dedupe_sei: bool = True,
 ):
-    raw_filtered = _apply_query_filters(
-        plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
-        dedupe_sei=False,
-    )
     if dedupe_sei:
-        filtered, removed = deduplicate_contracts_by_sei(raw_filtered)
+        filtered = _apply_query_filters(
+            plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+            dedupe_sei=True,
+        )
+        sei_counts: Dict[str, int] = defaultdict(int)
+        for c in store.all_contracts:
+            norm = normalize_sei(c.get("sei"))
+            if is_valid_sei(norm):
+                sei_counts[norm] += 1
+        removed = sum(
+            max(0, sei_counts[normalize_sei(c.get("sei"))] - 1)
+            for c in filtered
+            if is_valid_sei(normalize_sei(c.get("sei")))
+        )
     else:
-        filtered, removed = raw_filtered, 0
+        filtered = _apply_query_filters(
+            plan, demandante, modalidade, categoria, status, cumprimento, deadline_ym, fluxo, risco, search,
+            dedupe_sei=False,
+        )
+        removed = 0
     return compute_overview(filtered, store=store, dedupe_removed=removed, dedupe_sei=dedupe_sei)
 
 

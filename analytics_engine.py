@@ -32,38 +32,48 @@ def effective_value(contract: Dict[str, Any]) -> Tuple[float, str]:
     return (0.0, "zerado")
 
 
+def normalize_sei(raw_sei: Optional[str]) -> str:
+    return re.sub(r"\s+", "", raw_sei or "").upper()
+
+
+def is_valid_sei(norm_sei: str) -> bool:
+    """Retorna True apenas para protocolos SEI reais (com dígitos e não-nulos)."""
+    if not norm_sei or norm_sei.startswith("S/N") or len(norm_sei) < 6:
+        return False
+    return any(ch.isdigit() for ch in norm_sei)
+
+
 def deduplicate_contracts_by_sei(contracts: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
     """
     Consolida registros que compartilham o mesmo protocolo SEI válido (ex: mesma contratação
     repetida entre PGC 2022/2023/2024 e PCA 2025/2026), mantendo a edição mais recente.
+    Em caso de múltiplas linhas no mesmo plano, mantém a última ocorrência na planilha.
     Retorna (lista_consolidada, qtd_duplicados_removidos).
     """
-    def _recency_key(c: Dict[str, Any]) -> Tuple[int, int, float]:
+    def _recency_key(idx: int, c: Dict[str, Any]) -> Tuple[int, int]:
         m_yr = re.search(r"(20\d{2})", c.get("plan") or "")
         yr = int(m_yr.group(1)) if m_yr else 0
-        del_cnt = len(c.get("deliveries") or [])
-        val = effective_value(c)[0]
-        return (yr, del_cnt, val)
+        return (yr, idx)
 
-    best_by_sei: Dict[str, Dict[str, Any]] = {}
+    best_by_sei: Dict[str, Tuple[Tuple[int, int], Dict[str, Any]]] = {}
     passthrough: List[Dict[str, Any]] = []
     removed = 0
 
-    for c in contracts:
-        raw_sei = (c.get("sei") or "").strip()
-        norm_sei = re.sub(r"\s+", "", raw_sei).upper()
-        if not norm_sei or norm_sei.startswith("S/N") or len(norm_sei) < 6:
+    for idx, c in enumerate(contracts):
+        norm_sei = normalize_sei(c.get("sei"))
+        if not is_valid_sei(norm_sei):
             passthrough.append(c)
             continue
+        key = _recency_key(idx, c)
         prev = best_by_sei.get(norm_sei)
         if prev is None:
-            best_by_sei[norm_sei] = c
+            best_by_sei[norm_sei] = (key, c)
         else:
             removed += 1
-            if _recency_key(c) > _recency_key(prev):
-                best_by_sei[norm_sei] = c
+            if key > prev[0]:
+                best_by_sei[norm_sei] = (key, c)
 
-    return list(best_by_sei.values()) + passthrough, removed
+    return [pair[1] for pair in best_by_sei.values()] + passthrough, removed
 
 
 def filter_contracts(
@@ -81,6 +91,8 @@ def filter_contracts(
     dedupe_sei: bool = True,
 ) -> List[Dict[str, Any]]:
     res = contracts
+    if dedupe_sei:
+        res, _ = deduplicate_contracts_by_sei(res)
     if plan and plan != "Todos":
         res = [c for c in res if c["plan"] == plan]
     if demandante and demandante != "Todos":
@@ -113,8 +125,6 @@ def filter_contracts(
                 or q in c["observacoes"].lower()
                 or q in c["proxima_entrega"].lower()
             ]
-    if dedupe_sei:
-        res, _ = deduplicate_contracts_by_sei(res)
     return res
 
 
@@ -236,9 +246,7 @@ def get_filter_options(
 
     def _subset_excluding(exclude_key: str) -> List[Dict[str, Any]]:
         kwargs = {k: (None if k == exclude_key else v) for k, v in active.items()}
-        # Para plan, não deduplicamos antes para que todos os planos onde o SEI aparece continuem selecionáveis
-        use_dedupe = False if exclude_key == "plan" else dedupe_sei
-        return filter_contracts(store.all_contracts, dedupe_sei=use_dedupe, **kwargs)
+        return filter_contracts(store.all_contracts, dedupe_sei=dedupe_sei, **kwargs)
 
     sub_plan = _subset_excluding("plan")
     sub_dem = _subset_excluding("demandante")
